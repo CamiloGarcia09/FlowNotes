@@ -1,0 +1,300 @@
+import logging
+import sqlite3
+from datetime import date
+from typing import Callable, Optional
+
+from nicegui import ui
+
+from .components import badge, panel_section
+from .initiatives import Activity, BlockageDetails, Initiative, Status, TimelineEntry, Tracking
+from .storage import InitiativeRepository
+
+logger = logging.getLogger(__name__)
+
+TIMELINE_TONES = {'Avance': 'violet', 'Bloqueo': 'red', 'Desbloqueo': 'green'}
+
+
+def blockage_inputs(blockage: Optional[BlockageDetails] = None) -> tuple[ui.textarea, ui.input]:
+    reason = ui.textarea('Motivo del bloqueo', value=blockage.reason if blockage else '').props(
+        'outlined stack-label rows=2'
+    ).classes('w-full')
+    dependency = ui.input('De quién o qué depende (opcional)', value=blockage.dependency if blockage else '').props(
+        'outlined stack-label'
+    ).classes('w-full')
+    return reason, dependency
+
+
+def _tracking_action(write: Callable[[], None]) -> bool:
+    try:
+        write()
+    except ValueError as error:
+        ui.notify(str(error), type='warning')
+        return False
+    except sqlite3.Error:
+        logger.exception('No se pudo guardar el seguimiento')
+        ui.notify('No se pudo guardar. Inténtalo de nuevo.', type='negative')
+        return False
+    return True
+
+
+def _block_dialog(
+    activity: Activity, submit: Callable[[BlockageDetails], None], saved: Callable[[], None],
+) -> None:
+    with ui.dialog() as dialog, ui.card().classes('flow-form-section w-full max-w-md gap-4'):
+        dialog.on('hide', dialog.delete)
+        ui.label('Editar bloqueo' if activity.blockage else 'Bloquear actividad').classes('text-lg font-semibold')
+        ui.label(activity.title).classes('flow-muted flow-wrap')
+        reason, dependency = blockage_inputs(activity.blockage)
+
+        def save() -> None:
+            if _tracking_action(lambda: submit(BlockageDetails(reason.value, dependency.value))):
+                dialog.close()
+                saved()
+
+        with ui.row().classes('w-full justify-end'):
+            ui.button('Cancelar', on_click=dialog.close).props('flat')
+            ui.button('Guardar bloqueo', color='red-8', on_click=save).props('unelevated')
+    dialog.open()
+
+
+def _advance_dialog(submit: Callable[[date, str], None], saved: Callable[[], None]) -> None:
+    with ui.dialog() as dialog, ui.card().classes('flow-form-section w-full max-w-md gap-4'):
+        dialog.on('hide', dialog.delete)
+        ui.label('Registrar avance').classes('text-lg font-semibold')
+        day = ui.input('Fecha del avance', value=date.today().isoformat()).props(
+            'outlined type=date stack-label'
+        ).classes('w-full')
+        description = ui.textarea('¿Qué avanzó?').props('outlined stack-label rows=3').classes('w-full')
+
+        def save() -> None:
+            if not day.value:
+                ui.notify('Elige una fecha para el avance.', type='warning')
+                return
+            if _tracking_action(lambda: submit(date.fromisoformat(day.value), description.value)):
+                dialog.close()
+                saved()
+
+        with ui.row().classes('w-full justify-end'):
+            ui.button('Cancelar', on_click=dialog.close).props('flat')
+            ui.button('Guardar avance', color='indigo-8', on_click=save).props('unelevated')
+    dialog.open()
+
+
+def _activity_action(icon: str, label: str, color: str, action: Callable[[], None]) -> None:
+    ui.button(icon=icon, color=color, on_click=action).props(f'flat round aria-label="{label}" title="{label}"')
+
+
+def _timeline_entry(entry: TimelineEntry) -> None:
+    with ui.column().classes('flow-timeline-entry w-full gap-1'):
+        with ui.row().classes('items-center gap-2'):
+            badge(entry.kind, TIMELINE_TONES[entry.kind])
+            ui.label(f'{entry.day:%d/%m/%Y}').classes('flow-muted text-sm')
+        if entry.activity:
+            ui.label(entry.activity).classes('font-semibold flow-wrap')
+        ui.label(entry.text).classes('flow-wrap whitespace-pre-wrap')
+        if entry.dependency:
+            ui.label(f'Depende de: {entry.dependency}').classes('flow-muted flow-wrap text-sm')
+
+
+def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> None:
+    initiative_id = initiative.id
+    tracking = repository.tracking(initiative_id).get(initiative_id, Tracking())
+    entries = repository.timeline(initiative_id)
+
+    def progress_label() -> str:
+        if tracking.progress is None:
+            return 'Sin actividades'
+        pending = tracking.pending_count
+        noun = 'pendiente' if pending == 1 else 'pendientes'
+        return f'{tracking.progress} % completado · {pending} {noun}'
+
+    def completed_count() -> int:
+        return len(tracking.activities) - tracking.pending_count
+
+    def refresh(next_cleared: bool = False) -> None:
+        nonlocal tracking, entries
+        tracking = repository.tracking(initiative_id).get(initiative_id, Tracking())
+        entries = repository.timeline(initiative_id)
+        work_summary.refresh()
+        progress.set_text(progress_label())
+        pending_activities.refresh()
+        completed.set_text(f'Completadas ({completed_count()})')
+        completed.set_visibility(completed_count() > 0)
+        completed_activities.refresh()
+        advances.refresh()
+        blockage_history.refresh()
+        if next_cleared and any(not activity.completed and not activity.blockage for activity in tracking.activities):
+            ui.notify('Elige otra actividad como próximo paso cuando quieras.', type='info')
+
+    def commit(write: Callable[[], None], next_cleared: bool = False) -> None:
+        if _tracking_action(write):
+            refresh(next_cleared)
+
+    def set_completed(activity: Activity, value: bool) -> None:
+        saved = _tracking_action(lambda: repository.set_activity_completed(initiative_id, activity.id, value))
+        refresh(next_cleared=saved and activity.is_next and value)
+
+    def activity_row(activity: Activity) -> None:
+        def show_block_dialog() -> None:
+            with dialogs:
+                _block_dialog(
+                    activity,
+                    lambda details: repository.set_activity_blockage(initiative_id, activity.id, details),
+                    lambda: refresh(next_cleared=activity.is_next),
+                )
+
+        def unblock() -> None:
+            commit(lambda: repository.set_activity_blockage(initiative_id, activity.id, None))
+
+        with ui.element('article').classes('flow-activity w-full px-3 py-2'):
+            with ui.row().classes('w-full items-center justify-between gap-1'):
+                checkbox = ui.checkbox(
+                    activity.title,
+                    value=activity.completed,
+                    on_change=lambda event: set_completed(activity, event.value),
+                )
+                checkbox.classes('min-w-0 max-w-full flow-wrap')
+                if activity.blockage:
+                    checkbox.disable()
+                with ui.row().classes('items-center gap-0'):
+                    if activity.blockage:
+                        _activity_action('edit', 'Editar bloqueo', 'red-8', show_block_dialog)
+                        _activity_action('lock_open', 'Desbloquear actividad', 'red-8', unblock)
+                    elif not activity.completed:
+                        _activity_action(
+                            'star' if activity.is_next else 'star_border',
+                            'Quitar próximo paso' if activity.is_next else 'Marcar como próximo paso',
+                            'indigo-8',
+                            lambda: commit(
+                                lambda: repository.set_next_activity(initiative_id, activity.id, not activity.is_next)
+                            ),
+                        )
+                        _activity_action('block', 'Bloquear actividad', 'red-8', show_block_dialog)
+            if activity.is_next or activity.blockage:
+                with ui.row().classes('items-start gap-2 pl-2 pb-2'):
+                    if activity.is_next:
+                        badge('Próximo paso', 'violet')
+                    else:
+                        badge('Bloqueada', 'red')
+                        ui.label(activity.blockage.reason).classes('flow-wrap text-sm')
+                        if activity.blockage.dependency:
+                            ui.label(f'Depende de: {activity.blockage.dependency}').classes('flow-muted flow-wrap text-sm')
+
+    def show_advance_dialog() -> None:
+        with dialogs:
+            _advance_dialog(lambda day, text: repository.record_advance(initiative_id, day, text), refresh)
+
+    @ui.refreshable
+    def work_summary() -> None:
+        blocked = initiative.details.status == Status.BLOCKED
+        if blocked:
+            with ui.column().classes('flow-panel w-full gap-1 px-4 py-3'):
+                badge('Iniciativa bloqueada', 'red')
+                ui.label(tracking.blockage.reason if tracking.blockage else 'Sin motivo registrado.').classes(
+                    'text-sm flow-wrap'
+                )
+                if tracking.blockage and tracking.blockage.dependency:
+                    ui.label(f'Depende de: {tracking.blockage.dependency}').classes('flow-muted text-sm flow-wrap')
+
+        next_activity = tracking.next_activity
+        latest = next((entry for entry in entries if entry.kind == 'Avance'), None)
+        with ui.element('div').classes('flow-work-summary w-full'):
+            with ui.column().classes('flow-panel flow-next-card gap-1'):
+                ui.label('Próximo paso').classes('text-sm font-semibold text-indigo-800')
+                if blocked:
+                    ui.label('En pausa mientras se resuelve el bloqueo.').classes('flow-muted text-sm')
+                elif next_activity:
+                    ui.label(next_activity.title).classes('font-semibold flow-wrap')
+                    ui.button(
+                        'Completar próximo paso', icon='check', color='indigo-8',
+                        on_click=lambda: set_completed(next_activity, True),
+                    ).props('unelevated dense').classes('mt-1 px-2')
+                elif any(not activity.completed and not activity.blockage for activity in tracking.activities):
+                    ui.label('Usa la estrella de una actividad para elegir qué sigue.').classes('flow-muted text-sm')
+                else:
+                    ui.label('No hay actividades disponibles como próximo paso.').classes('flow-muted text-sm')
+            with ui.column().classes('flow-panel gap-1'):
+                with ui.row().classes('w-full items-center justify-between gap-x-2 gap-y-0'):
+                    ui.label('Último avance').classes('text-sm font-semibold')
+                    if latest:
+                        ui.label(f'{latest.day:%d/%m/%Y}').classes('flow-muted text-xs')
+                if latest:
+                    ui.label(latest.text).classes('flow-work-preview flow-wrap text-sm')
+                else:
+                    ui.label('Aún no has registrado avances.').classes('flow-muted text-sm')
+                ui.button(
+                    'Ver avances', color='indigo-8', on_click=lambda: tabs.set_value(advances_tab),
+                ).props('flat dense').classes('px-1')
+
+    @ui.refreshable
+    def pending_activities() -> None:
+        pending = [activity for activity in tracking.activities if not activity.completed]
+        if not pending:
+            ui.label('No hay actividades pendientes.').classes('flow-muted text-sm px-3 py-2')
+        for activity in sorted(pending, key=lambda item: (not item.is_next, item.blockage is None)):
+            activity_row(activity)
+
+    @ui.refreshable
+    def completed_activities() -> None:
+        for activity in tracking.activities:
+            if activity.completed:
+                activity_row(activity)
+
+    @ui.refreshable
+    def advances() -> None:
+        manual_entries = [entry for entry in entries if entry.kind == 'Avance']
+        if not manual_entries:
+            ui.label('Aún no has registrado avances.').classes('flow-muted text-sm')
+        for entry in manual_entries:
+            _timeline_entry(entry)
+
+    @ui.refreshable
+    def blockage_history() -> None:
+        block_entries = [entry for entry in entries if entry.kind != 'Avance']
+        with ui.column().classes('w-full gap-3 px-4 pb-4'):
+            if not block_entries:
+                ui.label('Todavía no hay bloqueos o desbloqueos registrados.').classes('flow-muted text-sm')
+            for entry in block_entries:
+                _timeline_entry(entry)
+
+    def add_activity() -> None:
+        if _tracking_action(lambda: repository.add_activity(initiative_id, title.value)):
+            title.set_value('')
+            title.run_method('focus')
+            refresh()
+
+    with ui.column().classes('w-full gap-0'):
+        dialogs = ui.element('div').classes('contents')
+        with ui.tabs().props('align=left dense inline-label active-color=indigo-8 indicator-color=indigo-8').classes(
+            'flow-work-tabs w-full'
+        ) as tabs:
+            work_tab = ui.tab('trabajo', 'Trabajo', icon='checklist')
+            advances_tab = ui.tab('avances', 'Avances', icon='history')
+
+        with ui.tab_panels(tabs, value=work_tab, animated=False).classes('flow-work-panels w-full'):
+            with ui.tab_panel(work_tab):
+                work_summary()
+                with panel_section('Actividades', 'checklist'):
+                    progress = ui.label(progress_label()).classes('flow-muted text-sm')
+                    with ui.row().classes('w-full items-center gap-2'):
+                        title = ui.input('Nueva actividad').props('outlined dense').classes('grow min-w-0')
+                        title.on('keydown.enter', add_activity)
+                        ui.button('Añadir actividad', icon='add', color='indigo-8', on_click=add_activity).props(
+                            'unelevated'
+                        )
+                    with ui.column().classes('flow-panel flow-work-list w-full flex-nowrap gap-0 divide-y divide-zinc-200'):
+                        pending_activities()
+                    with ui.expansion(
+                        f'Completadas ({completed_count()})', icon='done_all',
+                    ).classes('flow-panel w-full') as completed:
+                        with ui.column().classes('flow-work-list w-full flex-nowrap gap-0 divide-y divide-zinc-200'):
+                            completed_activities()
+                    completed.set_visibility(completed_count() > 0)
+            with ui.tab_panel(advances_tab):
+                with panel_section('Avances registrados', 'history'):
+                    ui.button(
+                        'Registrar avance', icon='add', color='indigo-8', on_click=show_advance_dialog,
+                    ).props('unelevated')
+                    advances()
+                    with ui.expansion('Historial de bloqueos', icon='lock_clock').classes('flow-panel w-full'):
+                        blockage_history()
