@@ -1,6 +1,7 @@
 import sqlite3
+import unicodedata
 from contextlib import closing, contextmanager
-from datetime import date
+from datetime import date, datetime
 from itertools import groupby
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
@@ -8,6 +9,14 @@ from typing import Iterator, List, Optional, Tuple
 from .initiatives import (
     Activity, BlockageDetails, Initiative, InitiativeDetails, Priority, Status, TimelineEntry, Tracking,
 )
+from .notes import NOTE_IMAGE_REFERENCE, Note, NoteDetails, NoteImage, SearchResult
+
+DATABASE_APPLICATION_ID = 0x464C4E4F
+DATABASE_SCHEMA_VERSION = 2
+
+
+def _search_text(value: str) -> str:
+    return ''.join(char for char in unicodedata.normalize('NFKD', value.casefold()) if not unicodedata.combining(char))
 
 
 class InitiativeRepository:
@@ -28,9 +37,13 @@ class InitiativeRepository:
 
     def initialize(self) -> None:
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect()) as connection:
+        with closing(self._connect()) as connection, connection:
+            application_id = connection.execute('PRAGMA application_id').fetchone()[0]
+            version = connection.execute('PRAGMA user_version').fetchone()[0]
+            if application_id not in (0, DATABASE_APPLICATION_ID) or version > DATABASE_SCHEMA_VERSION:
+                raise sqlite3.DatabaseError('La base de datos no es compatible con esta versión de FlowNotes.')
             connection.executescript("""
-                BEGIN;
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS initiatives (
                     id INTEGER PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -82,11 +95,35 @@ class InitiativeRepository:
                     initiative_id INTEGER NOT NULL REFERENCES initiatives(id),
                     entry_date TEXT NOT NULL,
                     description TEXT NOT NULL,
-                    recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now', 'localtime'))
+                    recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    activity_id INTEGER REFERENCES activities(id)
                 );
                 CREATE INDEX IF NOT EXISTS initiative_advances ON advances(initiative_id);
-                COMMIT;
+                CREATE TABLE IF NOT EXISTS notes (
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now', 'localtime'))
+                );
+                CREATE TABLE IF NOT EXISTS note_initiatives (
+                    note_id INTEGER NOT NULL REFERENCES notes(id),
+                    initiative_id INTEGER NOT NULL REFERENCES initiatives(id),
+                    PRIMARY KEY (note_id, initiative_id)
+                );
+                CREATE INDEX IF NOT EXISTS notes_by_initiative ON note_initiatives(initiative_id);
+                CREATE TABLE IF NOT EXISTS note_images (
+                    id TEXT PRIMARY KEY,
+                    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    media_type TEXT NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg', 'image/webp')),
+                    content BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS images_by_note ON note_images(note_id);
             """)
+            advance_columns = {column['name'] for column in connection.execute('PRAGMA table_info(advances)')}
+            if 'activity_id' not in advance_columns:
+                connection.execute('ALTER TABLE advances ADD COLUMN activity_id INTEGER REFERENCES activities(id)')
+            connection.execute(f'PRAGMA application_id = {DATABASE_APPLICATION_ID}')
+            connection.execute(f'PRAGMA user_version = {DATABASE_SCHEMA_VERSION}')
 
     def create(self, details: InitiativeDetails) -> int:
         with closing(self._connect()) as connection, connection:
@@ -160,6 +197,127 @@ class InitiativeRepository:
                     'SELECT name FROM categories ORDER BY normalized_name'
                 )
             ]
+
+    def initiative_names(self) -> dict[int, str]:
+        with closing(self._connect()) as connection:
+            return {
+                row['id']: f"{row['name']} (archivada)" if row['archived'] else row['name']
+                for row in connection.execute('SELECT id, name, archived FROM initiatives ORDER BY archived, name, id')
+            }
+
+    def save_note(
+        self, details: NoteDetails, note_id: Optional[int] = None, *, images: Optional[dict[str, NoteImage]] = None,
+    ) -> int:
+        with self._write() as connection:
+            if note_id is None:
+                cursor = connection.execute(
+                    'INSERT INTO notes (title, content) VALUES (?, ?)', (details.title, details.content)
+                )
+                note_id = cursor.lastrowid
+            else:
+                cursor = connection.execute("""
+                    UPDATE notes SET title = ?, content = ?,
+                                     updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now', 'localtime')
+                    WHERE id = ?
+                """, (details.title, details.content, note_id))
+                if not cursor.rowcount:
+                    raise ValueError('No se encontró la nota.')
+                connection.execute('DELETE FROM note_initiatives WHERE note_id = ?', (note_id,))
+            connection.executemany(
+                'INSERT INTO note_initiatives (note_id, initiative_id) VALUES (?, ?)',
+                ((note_id, initiative_id) for initiative_id in details.initiative_ids),
+            )
+            image_ids = set(NOTE_IMAGE_REFERENCE.findall(details.content))
+            stored = connection.execute('SELECT id FROM note_images WHERE note_id = ?', (note_id,)).fetchall()
+            stored_ids = {row['id'] for row in stored}
+            connection.executemany(
+                'DELETE FROM note_images WHERE note_id = ? AND id = ?',
+                ((note_id, image_id) for image_id in stored_ids - image_ids),
+            )
+            connection.executemany(
+                'INSERT INTO note_images (id, note_id, media_type, content) VALUES (?, ?, ?, ?)',
+                (
+                    (image_id, note_id, image.media_type, image.content)
+                    for image_id, image in (images or {}).items()
+                    if image_id in image_ids and image_id not in stored_ids
+                ),
+            )
+        return note_id
+
+    def get_note_image(self, image_id: str) -> Optional[NoteImage]:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                'SELECT media_type, content FROM note_images WHERE id = ?', (image_id,)
+            ).fetchone()
+        return NoteImage(row['media_type'], row['content']) if row is not None else None
+
+    def get_note(self, note_id: int) -> Optional[Note]:
+        notes = self._select_notes('n.id = ?', (note_id,))
+        return notes[0] if notes else None
+
+    def list_notes(self, initiative_id: Optional[int] = None) -> list[Note]:
+        if initiative_id is None:
+            return self._select_notes('1', ())
+        return self._select_notes("""
+            EXISTS (SELECT 1 FROM note_initiatives WHERE note_id = n.id AND initiative_id = ?)
+        """, (initiative_id,))
+
+    def _select_notes(self, condition: str, parameters: tuple) -> list[Note]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute(f"""
+                SELECT n.id, n.title, n.content, n.updated_at, l.initiative_id
+                FROM notes AS n LEFT JOIN note_initiatives AS l ON l.note_id = n.id
+                WHERE {condition}
+                ORDER BY n.updated_at DESC, n.id DESC, l.initiative_id
+            """, parameters)
+            notes = []
+            for note_id, group in groupby(rows, key=lambda row: row['id']):
+                first = next(group)
+                linked_ids = ()
+                if first['initiative_id'] is not None:
+                    linked_ids = (first['initiative_id'], *(row['initiative_id'] for row in group))
+                notes.append(Note(
+                    note_id,
+                    NoteDetails(first['title'], first['content'], linked_ids),
+                    datetime.fromisoformat(first['updated_at']),
+                ))
+        return notes
+
+    def search(self, query: str) -> dict[str, list[SearchResult]]:
+        terms = _search_text(query).split()
+        if not terms:
+            return {}
+
+        def matches(value: str) -> bool:
+            text = _search_text(value)
+            return all(term in text for term in terms)
+
+        with closing(self._connect()) as connection:
+            connection.create_function('matches_query', 1, matches, deterministic=True)
+            rows = connection.execute("""
+                WITH entries(kind, id, title, text, initiative_id, initiative_name, archived) AS (
+                    SELECT 'Iniciativas', id, name, description, id, '', archived FROM initiatives
+                    UNION ALL
+                    SELECT 'Actividades', a.id, a.title, '', i.id, i.name, i.archived
+                    FROM activities AS a JOIN initiatives AS i ON i.id = a.initiative_id
+                    UNION ALL
+                    SELECT 'Avances', a.id, '', a.description, i.id, i.name, i.archived
+                    FROM advances AS a JOIN initiatives AS i ON i.id = a.initiative_id
+                    UNION ALL
+                    SELECT 'Notas', id, title, content, NULL, '', 0 FROM notes
+                ), ranked AS (
+                    SELECT *, row_number() OVER (PARTITION BY kind ORDER BY archived, id DESC) AS position
+                    FROM entries WHERE matches_query(title || ' ' || text)
+                )
+                SELECT * FROM ranked WHERE position <= 25 ORDER BY kind, position
+            """)
+            groups = {}
+            for row in rows:
+                groups.setdefault(row['kind'], []).append(SearchResult(
+                    row['id'], row['title'], row['text'], row['initiative_id'],
+                    row['initiative_name'], bool(row['archived']),
+                ))
+        return groups
 
     def get(self, initiative_id: int) -> Optional[Initiative]:
         initiatives = self._select('i.id = ?', (initiative_id,))
@@ -298,21 +456,28 @@ class InitiativeRepository:
         reason = row[f'{column_prefix}_reason']
         return BlockageDetails(reason, row[f'{column_prefix}_dependency']) if reason is not None else None
 
-    def record_advance(self, initiative_id: int, day: date, description: str) -> None:
+    def record_advance(
+        self, initiative_id: int, day: date, description: str, activity_id: Optional[int] = None,
+    ) -> None:
         description = description.strip()
         if not description:
             raise ValueError('Describe el avance antes de registrarlo.')
-        with closing(self._connect()) as connection, connection:
+        with self._write() as connection:
+            if activity_id is not None:
+                activity = self._activity(connection, initiative_id, activity_id)
+                if activity['completed']:
+                    raise ValueError('La actividad ya está completada. Elige otra o guarda el avance sin vincular.')
             connection.execute("""
-                INSERT INTO advances (initiative_id, entry_date, description) VALUES (?, ?, ?)
-            """, (initiative_id, day.isoformat(), description))
+                INSERT INTO advances (initiative_id, entry_date, description, activity_id) VALUES (?, ?, ?, ?)
+            """, (initiative_id, day.isoformat(), description, activity_id))
 
     def timeline(self, initiative_id: int) -> List[TimelineEntry]:
         with closing(self._connect()) as connection:
             rows = connection.execute("""
-                SELECT entry_date AS day, recorded_at, id AS entry_id, 0 AS event_order, 'Avance' AS kind,
-                       description AS text, NULL AS activity, '' AS dependency
-                FROM advances WHERE initiative_id = :initiative_id
+                SELECT adv.entry_date AS day, adv.recorded_at, adv.id AS entry_id, 0 AS event_order, 'Avance' AS kind,
+                       adv.description AS text, a.title AS activity, '' AS dependency
+                FROM advances AS adv LEFT JOIN activities AS a ON a.id = adv.activity_id
+                WHERE adv.initiative_id = :initiative_id
                 UNION ALL
                 SELECT substr(b.opened_at, 1, 10), b.opened_at, b.id, 1, 'Bloqueo', b.reason, a.title, b.dependency
                 FROM blockages AS b LEFT JOIN activities AS a ON a.id = b.activity_id
@@ -324,7 +489,10 @@ class InitiativeRepository:
                 ORDER BY day DESC, recorded_at DESC, entry_id DESC, event_order DESC
             """, {'initiative_id': initiative_id})
             return [
-                TimelineEntry(date.fromisoformat(row['day']), row['kind'], row['text'], row['activity'], row['dependency'])
+                TimelineEntry(
+                    date.fromisoformat(row['day']), row['kind'], row['text'],
+                    row['activity'], row['dependency'], row['entry_id'],
+                )
                 for row in rows
             ]
 

@@ -57,20 +57,31 @@ def _block_dialog(
     dialog.open()
 
 
-def _advance_dialog(submit: Callable[[date, str], None], saved: Callable[[], None]) -> None:
+def _advance_dialog(
+    activities: tuple[Activity, ...], submit: Callable[[date, str, Optional[int]], None], saved: Callable[[], None],
+) -> None:
     with ui.dialog() as dialog, ui.card().classes('flow-form-section w-full max-w-md gap-4'):
         dialog.on('hide', dialog.delete)
         ui.label('Registrar avance').classes('text-lg font-semibold')
+        description = ui.textarea('¿Qué avanzó?').props('outlined stack-label rows=3').classes('w-full')
+        activity = None
+        if activities:
+            activity = ui.select(
+                {item.id: item.title for item in activities},
+                label='Actividad vinculada (opcional)',
+                clearable=True,
+                with_input=True,
+            ).props('outlined stack-label').classes('w-full')
         day = ui.input('Fecha del avance', value=date.today().isoformat()).props(
             'outlined type=date stack-label'
         ).classes('w-full')
-        description = ui.textarea('¿Qué avanzó?').props('outlined stack-label rows=3').classes('w-full')
 
         def save() -> None:
             if not day.value:
                 ui.notify('Elige una fecha para el avance.', type='warning')
                 return
-            if _tracking_action(lambda: submit(date.fromisoformat(day.value), description.value)):
+            activity_id = activity.value if activity is not None else None
+            if _tracking_action(lambda: submit(date.fromisoformat(day.value), description.value, activity_id)):
                 dialog.close()
                 saved()
 
@@ -84,8 +95,10 @@ def _activity_action(icon: str, label: str, color: str, action: Callable[[], Non
     ui.button(icon=icon, color=color, on_click=action).props(f'flat round aria-label="{label}" title="{label}"')
 
 
-def _timeline_entry(entry: TimelineEntry) -> None:
-    with ui.column().classes('flow-timeline-entry w-full gap-1'):
+def _timeline_entry(entry: TimelineEntry, highlighted: bool = False) -> None:
+    with ui.column().classes('flow-timeline-entry w-full gap-1') as card:
+        if highlighted:
+            card.classes('flow-search-target').props('id=resultado-encontrado')
         with ui.row().classes('items-center gap-2'):
             badge(entry.kind, TIMELINE_TONES[entry.kind])
             ui.label(f'{entry.day:%d/%m/%Y}').classes('flow-muted text-sm')
@@ -96,10 +109,17 @@ def _timeline_entry(entry: TimelineEntry) -> None:
             ui.label(f'Depende de: {entry.dependency}').classes('flow-muted flow-wrap text-sm')
 
 
-def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> None:
+def daily_tracking(
+    initiative: Initiative, repository: InitiativeRepository, *,
+    activity_id: Optional[int] = None, advance_id: Optional[int] = None,
+) -> None:
     initiative_id = initiative.id
     tracking = repository.tracking(initiative_id).get(initiative_id, Tracking())
     entries = repository.timeline(initiative_id)
+    focused_advance = advance_id is not None and any(
+        entry.id == advance_id and entry.kind == 'Avance' for entry in entries
+    )
+    focused_activity = next((activity for activity in tracking.activities if activity.id == activity_id), None)
 
     def progress_label() -> str:
         if tracking.progress is None:
@@ -146,7 +166,9 @@ def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> 
         def unblock() -> None:
             commit(lambda: repository.set_activity_blockage(initiative_id, activity.id, None))
 
-        with ui.element('article').classes('flow-activity w-full px-3 py-2'):
+        with ui.element('article').classes('flow-activity w-full px-3 py-2') as row:
+            if not focused_advance and activity.id == activity_id:
+                row.classes('flow-search-target').props('id=resultado-encontrado')
             with ui.row().classes('w-full items-center justify-between gap-1'):
                 checkbox = ui.checkbox(
                     activity.title,
@@ -181,8 +203,13 @@ def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> 
                             ui.label(f'Depende de: {activity.blockage.dependency}').classes('flow-muted flow-wrap text-sm')
 
     def show_advance_dialog() -> None:
+        current = repository.tracking(initiative_id).get(initiative_id, Tracking())
         with dialogs:
-            _advance_dialog(lambda day, text: repository.record_advance(initiative_id, day, text), refresh)
+            _advance_dialog(
+                tuple(activity for activity in current.activities if not activity.completed),
+                lambda day, text, activity_id: repository.record_advance(initiative_id, day, text, activity_id),
+                refresh,
+            )
 
     @ui.refreshable
     def work_summary() -> None:
@@ -219,6 +246,8 @@ def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> 
                     if latest:
                         ui.label(f'{latest.day:%d/%m/%Y}').classes('flow-muted text-xs')
                 if latest:
+                    if latest.activity:
+                        ui.label(f'Actividad: {latest.activity}').classes('flow-muted flow-work-preview flow-wrap text-xs')
                     ui.label(latest.text).classes('flow-work-preview flow-wrap text-sm')
                 else:
                     ui.label('Aún no has registrado avances.').classes('flow-muted text-sm')
@@ -246,7 +275,7 @@ def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> 
         if not manual_entries:
             ui.label('Aún no has registrado avances.').classes('flow-muted text-sm')
         for entry in manual_entries:
-            _timeline_entry(entry)
+            _timeline_entry(entry, highlighted=focused_advance and entry.id == advance_id)
 
     @ui.refreshable
     def blockage_history() -> None:
@@ -271,7 +300,9 @@ def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> 
             work_tab = ui.tab('trabajo', 'Trabajo', icon='checklist')
             advances_tab = ui.tab('avances', 'Avances', icon='history')
 
-        with ui.tab_panels(tabs, value=work_tab, animated=False).classes('flow-work-panels w-full'):
+        with ui.tab_panels(
+            tabs, value=advances_tab if focused_advance else work_tab, animated=False,
+        ).classes('flow-work-panels w-full'):
             with ui.tab_panel(work_tab):
                 work_summary()
                 with panel_section('Actividades', 'checklist'):
@@ -286,6 +317,7 @@ def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> 
                         pending_activities()
                     with ui.expansion(
                         f'Completadas ({completed_count()})', icon='done_all',
+                        value=bool(focused_activity and focused_activity.completed),
                     ).classes('flow-panel w-full') as completed:
                         with ui.column().classes('flow-work-list w-full flex-nowrap gap-0 divide-y divide-zinc-200'):
                             completed_activities()
@@ -298,3 +330,8 @@ def daily_tracking(initiative: Initiative, repository: InitiativeRepository) -> 
                     advances()
                     with ui.expansion('Historial de bloqueos', icon='lock_clock').classes('flow-panel w-full'):
                         blockage_history()
+
+        if focused_advance or focused_activity:
+            ui.timer(0.2, lambda: ui.run_javascript(
+                "document.getElementById('resultado-encontrado')?.scrollIntoView({block: 'nearest'})"
+            ), once=True)

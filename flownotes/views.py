@@ -7,8 +7,12 @@ from typing import Callable, Mapping, Optional
 
 from nicegui import app, ui
 
-from .components import badge, panel_section
+from .backup_views import register_backup_page
+from .backups import BackupManager
+from .components import badge, heading, layout, panel_section
 from .initiatives import BlockageDetails, Initiative, InitiativeDetails, Priority, Status, Tracking
+from .note_views import register_note_pages
+from .search_views import register_search_page
 from .storage import InitiativeRepository
 from .tracking_views import blockage_inputs, daily_tracking
 
@@ -134,6 +138,20 @@ body {
     -webkit-line-clamp: 2;
     overflow: hidden;
 }
+.flow-search-target { outline: 2px solid #818cf8; outline-offset: -2px; border-radius: .6rem; }
+.flow-markdown { line-height: 1.65; }
+.flow-markdown :where(p, pre, blockquote, ul, ol, table) { margin: 0 0 .8rem; }
+.flow-markdown :where(h1, h2, h3, h4, h5, h6) { font-weight: 650; margin: .9rem 0 .4rem; }
+.flow-markdown h1 { font-size: 1.55rem; }
+.flow-markdown h2 { font-size: 1.3rem; }
+.flow-markdown ul { list-style: disc; padding-inline-start: 1.5rem; }
+.flow-markdown ol { list-style: decimal; padding-inline-start: 1.5rem; }
+.flow-markdown a { color: #3730a3; text-decoration: underline; }
+.flow-markdown pre { overflow-x: auto; padding: .8rem; border-radius: .65rem; background: #f1f5f9; }
+.flow-markdown :where(th, td) { border: 1px solid #e2e8f0; padding: .3rem .55rem; }
+.flow-markdown img { display: block; max-width: 100%; height: auto; border-radius: .55rem; margin: .5rem 0; }
+.flow-markdown img:not([src]) { display: none; }
+.flow-note-source.q-field--outlined .q-field__control { border-top-left-radius: 0; border-top-right-radius: 0; }
 .flow-wrap, .flow-wrap .q-checkbox__label { overflow-wrap: anywhere; min-width: 0; }
 .flow-activity:has(.q-checkbox[aria-checked="true"]) .q-checkbox__label {
     color: #71717a;
@@ -157,28 +175,6 @@ body {
     .flow-form-actions .q-btn { flex: 1; }
 }
 """
-
-
-def _layout(section: str) -> ui.column:
-    with ui.element('header').classes('flow-header w-full'):
-        with ui.row().classes('flow-width min-h-16 items-center gap-x-6 gap-y-1 py-2'):
-            ui.link('FlowNotes', '/').classes('flow-link text-lg font-semibold')
-            with ui.element('nav').props('aria-label="Navegación principal"').classes('flex flex-wrap gap-1'):
-                for name, target in (('Vista general', '/'), ('Iniciativas', '/iniciativas')):
-                    link = ui.link(name, target).classes('flow-link flow-nav text-sm')
-                    if name == section:
-                        link.props('aria-current=page')
-    with ui.element('main').classes('flow-width py-8'):
-        content = ui.column().classes('w-full gap-6')
-    return content
-
-
-def _heading(title: str, description: str) -> ui.row:
-    with ui.row().classes('w-full items-center justify-between gap-4') as heading:
-        with ui.column().classes('gap-1'):
-            ui.label(title).classes('text-3xl font-semibold tracking-tight').props('role=heading aria-level=1')
-            ui.label(description).classes('flow-muted')
-    return heading
 
 
 def _create_button(repository: InitiativeRepository) -> None:
@@ -416,11 +412,14 @@ def _overview_sections(active: list[Initiative], tracking: dict[int, Tracking], 
 def register_pages(repository: InitiativeRepository) -> None:
     app.colors(primary='#18181B')
     ui.add_css(STYLES, shared=True)
+    register_note_pages(repository)
+    register_search_page(repository)
+    register_backup_page(BackupManager(repository.database_path))
 
     @ui.page('/')
     def overview() -> None:
-        with _layout('Vista general'):
-            with _heading('Vista general', 'Consulta las iniciativas en las que estás trabajando.'):
+        with layout('Vista general'):
+            with heading('Vista general', 'Consulta las iniciativas en las que estás trabajando.'):
                 _create_button(repository)
             active = [
                 initiative for initiative in repository.list()
@@ -430,8 +429,8 @@ def register_pages(repository: InitiativeRepository) -> None:
 
     @ui.page('/iniciativas')
     def initiatives(archivadas: bool = False) -> None:
-        with _layout('Iniciativas'):
-            with _heading('Iniciativas', 'Organiza tus compromisos y consulta su estado.'):
+        with layout('Iniciativas'):
+            with heading('Iniciativas', 'Organiza tus compromisos y consulta su estado.'):
                 _create_button(repository)
             with ui.row().classes('w-full items-center justify-between gap-3'):
                 with ui.row().classes('items-center gap-1'):
@@ -466,13 +465,13 @@ def register_pages(repository: InitiativeRepository) -> None:
             results()
 
     @ui.page('/iniciativas/{initiative_id}')
-    def initiative_detail(initiative_id: int) -> None:
+    def initiative_detail(initiative_id: int, actividad: Optional[int] = None, avance: Optional[int] = None) -> None:
         initiative = repository.get(initiative_id)
-        with _layout('Iniciativas').classes(add='gap-3', remove='gap-6'):
+        with layout('Iniciativas').classes(add='gap-3', remove='gap-6'):
             back_target = '/iniciativas?archivadas=true' if initiative and initiative.archived else '/iniciativas'
             ui.link('← Volver a iniciativas', back_target).classes('flow-link text-sm')
             if initiative is None:
-                _heading('Iniciativa no encontrada', 'Selecciona una iniciativa del listado.')
+                heading('Iniciativa no encontrada', 'Selecciona una iniciativa del listado.')
                 return
 
             def toggle_archive() -> None:
@@ -503,6 +502,9 @@ def register_pages(repository: InitiativeRepository) -> None:
                         deadline = f'Entrega: {details.due_date:%d/%m/%Y}' if details.due_date else 'Sin fecha de entrega'
                         ui.label(deadline).classes('flow-muted text-sm')
                 with ui.row().classes('items-center gap-2'):
+                    ui.link('Notas vinculadas', f'/notas?iniciativa={initiative_id}').classes(
+                        'flow-link flow-nav text-sm font-medium'
+                    )
                     ui.button(
                         'Editar iniciativa', icon='edit', color='indigo-8',
                         on_click=lambda: _open_editor(initiative.id, repository),
@@ -512,4 +514,4 @@ def register_pages(repository: InitiativeRepository) -> None:
                         icon='unarchive' if initiative.archived else 'archive',
                         on_click=toggle_archive,
                     ).props('flat no-caps').classes('rounded-lg')
-            daily_tracking(initiative, repository)
+            daily_tracking(initiative, repository, activity_id=actividad, advance_id=avance)

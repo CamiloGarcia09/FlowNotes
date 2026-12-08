@@ -1,4 +1,6 @@
 /.venv/
 /data/
+FlowNotes-*.sqlite3
+.flownotes-*.tmp
 __pycache__/
 *.py[cod]

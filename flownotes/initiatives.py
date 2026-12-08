@@ -103,3 +103,4 @@ class TimelineEntry:
     text: str
     activity: Optional[str]
     dependency: str
+    id: Optional[int] = None
