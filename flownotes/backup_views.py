@@ -6,6 +6,7 @@ from nicegui import app, run, ui
 
 from .backups import BackupCopy, BackupManager
 from .components import badge, heading, layout, panel_section
+from .storage import InitiativeRepository
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +51,11 @@ def _confirm_restore(backup: BackupCopy, backups: BackupManager, refreshed: Call
 
         with ui.row().classes('w-full justify-end'):
             cancel = ui.button('Cancelar', on_click=dialog.close).props('flat')
-            confirm = ui.button('Restaurar copia', color='red-8', on_click=restore).props('unelevated')
+            confirm = ui.button('Restaurar copia', color='negative', on_click=restore).props('unelevated')
     dialog.open()
 
 
-def register_backup_page(backups: BackupManager) -> None:
+def register_backup_page(backups: BackupManager, repository: InitiativeRepository) -> None:
     backups.initialize()
 
     async def scheduled_backup() -> None:
@@ -68,7 +69,7 @@ def register_backup_page(backups: BackupManager) -> None:
     @ui.page('/configuracion')
     def configuration() -> None:
         folder = backups.folder()
-        with layout('Configuración'):
+        with layout('Configuración', repository):
             heading('Configuración', 'Administra las copias de seguridad de tu trabajo.')
             with panel_section('Carpeta de copias', 'folder'):
                 path = ui.input('Ruta de la carpeta local', value=str(folder) if folder else '').props(
@@ -94,7 +95,7 @@ def register_backup_page(backups: BackupManager) -> None:
                     copies.refresh()
                     ui.notify('Carpeta guardada.', type='positive')
 
-                save_button = ui.button('Guardar carpeta', color='indigo-8', on_click=save_folder).props('unelevated')
+                save_button = ui.button('Guardar carpeta', on_click=save_folder).props('unelevated')
 
             dialogs = ui.element('div').classes('contents')
 
@@ -117,7 +118,7 @@ def register_backup_page(backups: BackupManager) -> None:
                         ui.notify('Copia manual creada.', type='positive')
 
                     manual_button = ui.button(
-                        'Crear copia manual', icon='save', color='indigo-8', on_click=create_manual,
+                        'Crear copia manual', icon='save', on_click=create_manual,
                     ).props('unelevated')
                     if backups.folder() is None:
                         manual_button.disable()
@@ -127,16 +128,16 @@ def register_backup_page(backups: BackupManager) -> None:
                         available = backups.list_copies()
                     except ValueError as error:
                         manual_button.disable()
-                        ui.label(str(error)).classes('text-red-800 text-sm')
+                        ui.label(str(error)).classes('flow-danger text-sm')
                         return
                     except OSError:
                         manual_button.disable()
-                        ui.label('No se pudo leer la carpeta de copias.').classes('text-red-800 text-sm')
+                        ui.label('No se pudo leer la carpeta de copias.').classes('flow-danger text-sm')
                         return
                     if not available:
                         ui.label('Todavía no hay copias en esta carpeta.').classes('flow-muted text-sm')
                         return
-                    with ui.column().classes('flow-panel w-full gap-0 divide-y divide-zinc-200'):
+                    with ui.column().classes('flow-panel flow-divide w-full gap-0'):
                         for backup in available:
                             with ui.row().classes('w-full items-center justify-between gap-3 px-4 py-3'):
                                 with ui.column().classes('min-w-0 gap-1'):
@@ -145,7 +146,7 @@ def register_backup_page(backups: BackupManager) -> None:
                                         ui.label(f'{backup.created_at:%d/%m/%Y a las %H:%M}').classes('flow-muted text-sm')
                                     ui.label(backup.name).classes('flow-wrap text-sm')
                                 ui.button(
-                                    'Restaurar', icon='restore', color='indigo-8',
+                                    'Restaurar', icon='restore', color='primary',
                                     on_click=lambda _, current=backup: show_restore(current),
                                 ).props('flat')
 

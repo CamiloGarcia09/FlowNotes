@@ -23,7 +23,7 @@ def register_search_page(repository: InitiativeRepository) -> None:
     @ui.page('/buscar')
     def search(q: str = '') -> None:
         query = q.strip()
-        with layout('Buscar'):
+        with layout('Buscar', repository):
             heading('Búsqueda general', 'Encuentra iniciativas, actividades, avances y notas desde un solo lugar.')
             with ui.row().classes('w-full items-center gap-2'):
                 field = ui.input('Buscar en FlowNotes', value=query).props('outlined dense autofocus').classes(
@@ -35,7 +35,7 @@ def register_search_page(repository: InitiativeRepository) -> None:
                     ui.navigate.to(f'/buscar?q={quote(term, safe="")}' if term else '/buscar')
 
                 field.on('keydown.enter', submit)
-                ui.button('Buscar', icon='search', color='indigo-8', on_click=submit).props('unelevated')
+                ui.button('Buscar', icon='search', on_click=submit).props('unelevated')
             if not query:
                 return
             groups = repository.search(query)
@@ -47,7 +47,7 @@ def register_search_page(repository: InitiativeRepository) -> None:
                     continue
                 with ui.element('section').props(f'aria-label="{kind}"').classes('w-full'):
                     ui.label(kind).classes('text-lg font-semibold mb-2').props('role=heading aria-level=2')
-                    with ui.column().classes('flow-panel w-full gap-0 divide-y divide-zinc-200'):
+                    with ui.column().classes('flow-panel flow-divide w-full gap-0'):
                         for result in results:
                             with ui.column().classes('w-full gap-1 px-4 py-3'):
                                 title = result.title or shorten(result.text, width=140, placeholder='…')

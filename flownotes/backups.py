@@ -199,6 +199,22 @@ class BackupManager:
             required = _DATA_TABLES | {'note_images'} if version >= 2 else _DATA_TABLES
             if not required.issubset(tables):
                 raise ValueError('La copia no contiene todos los datos de FlowNotes.')
+            if version >= 3:
+                activity_columns = {row[1] for row in connection.execute('PRAGMA table_info(activities)')}
+                if 'description' not in activity_columns:
+                    raise ValueError('La copia no contiene las descripciones de actividades.')
+            if version >= 4 and 'recent_work' not in tables:
+                raise ValueError('La copia no contiene el registro de trabajo reciente.')
+            if version >= 7 and 'note_categories' not in tables:
+                raise ValueError('La copia no contiene las categorías de notas.')
+            if version >= 5:
+                note_columns = {row[1] for row in connection.execute('PRAGMA table_info(notes)')}
+                if (
+                    'sprint_settings' not in tables
+                    or not {'created_on', 'completed_on'} <= activity_columns
+                    or 'created_on' not in note_columns
+                ):
+                    raise ValueError('La copia no contiene la información de sprints.')
             if connection.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                 raise ValueError('La copia de seguridad está dañada.')
             if connection.execute('PRAGMA foreign_key_check').fetchone() is not None:

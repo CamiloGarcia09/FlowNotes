@@ -7,12 +7,13 @@ from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
 from .initiatives import (
-    Activity, BlockageDetails, Initiative, InitiativeDetails, Priority, Status, TimelineEntry, Tracking,
+    Activity, BlockageDetails, Initiative, InitiativeDetails, Priority, Status, TimelineEntry, Tracking, WorkspaceUpdate,
 )
 from .notes import NOTE_IMAGE_REFERENCE, Note, NoteDetails, NoteImage, SearchResult
+from .sprints import Sprint, SprintActivity
 
 DATABASE_APPLICATION_ID = 0x464C4E4F
-DATABASE_SCHEMA_VERSION = 2
+DATABASE_SCHEMA_VERSION = 7
 
 
 def _search_text(value: str) -> str:
@@ -68,6 +69,9 @@ class InitiativeRepository:
                     id INTEGER PRIMARY KEY,
                     initiative_id INTEGER NOT NULL REFERENCES initiatives(id),
                     title TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_on TEXT,
+                    completed_on TEXT,
                     completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
                     is_next INTEGER NOT NULL DEFAULT 0 CHECK (is_next IN (0, 1)),
                     CHECK (completed = 0 OR is_next = 0),
@@ -103,6 +107,7 @@ class InitiativeRepository:
                     id INTEGER PRIMARY KEY,
                     title TEXT NOT NULL,
                     content TEXT NOT NULL,
+                    created_on TEXT NOT NULL DEFAULT (date('now', 'localtime')),
                     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now', 'localtime'))
                 );
                 CREATE TABLE IF NOT EXISTS note_initiatives (
@@ -111,6 +116,11 @@ class InitiativeRepository:
                     PRIMARY KEY (note_id, initiative_id)
                 );
                 CREATE INDEX IF NOT EXISTS notes_by_initiative ON note_initiatives(initiative_id);
+                CREATE TABLE IF NOT EXISTS note_categories (
+                    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    category_id INTEGER NOT NULL REFERENCES categories(id),
+                    PRIMARY KEY (note_id, category_id)
+                );
                 CREATE TABLE IF NOT EXISTS note_images (
                     id TEXT PRIMARY KEY,
                     note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -118,11 +128,51 @@ class InitiativeRepository:
                     content BLOB NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS images_by_note ON note_images(note_id);
+                CREATE TABLE IF NOT EXISTS recent_work (
+                    initiative_id INTEGER PRIMARY KEY REFERENCES initiatives(id),
+                    activity_id INTEGER NOT NULL,
+                    action TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    FOREIGN KEY (initiative_id, activity_id) REFERENCES activities(initiative_id, id)
+                );
+                CREATE TABLE IF NOT EXISTS sprint_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    starts_on TEXT NOT NULL
+                );
             """)
             advance_columns = {column['name'] for column in connection.execute('PRAGMA table_info(advances)')}
             if 'activity_id' not in advance_columns:
                 connection.execute('ALTER TABLE advances ADD COLUMN activity_id INTEGER REFERENCES activities(id)')
+            activity_columns = {column['name'] for column in connection.execute('PRAGMA table_info(activities)')}
+            if 'description' not in activity_columns:
+                connection.execute("ALTER TABLE activities ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+            if 'created_on' not in activity_columns:
+                connection.execute('ALTER TABLE activities ADD COLUMN created_on TEXT')
+                connection.execute("""
+                    UPDATE activities SET created_on = (
+                        SELECT substr(occurred_at, 1, 10) FROM recent_work
+                        WHERE activity_id = activities.id AND action = 'Actividad añadida'
+                    )
+                """)
+            if 'completed_on' not in activity_columns:
+                connection.execute('ALTER TABLE activities ADD COLUMN completed_on TEXT')
+                connection.execute("""
+                    UPDATE activities SET completed_on = (
+                        SELECT substr(occurred_at, 1, 10) FROM recent_work
+                        WHERE activity_id = activities.id AND action = 'Actividad completada'
+                    ) WHERE completed = 1
+                """)
+            note_columns = {column['name'] for column in connection.execute('PRAGMA table_info(notes)')}
+            if 'created_on' not in note_columns:
+                connection.execute('ALTER TABLE notes ADD COLUMN created_on TEXT')
+                connection.execute('UPDATE notes SET created_on = substr(updated_at, 1, 10)')
+            connection.execute('CREATE INDEX IF NOT EXISTS notes_created_on ON notes(created_on)')
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS activities_sprint_date ON activities(COALESCE(completed_on, created_on))
+            """)
             connection.execute(f'PRAGMA application_id = {DATABASE_APPLICATION_ID}')
+            if version < 6:
+                connection.execute('UPDATE initiatives SET archived = 0 WHERE archived = 1')
             connection.execute(f'PRAGMA user_version = {DATABASE_SCHEMA_VERSION}')
 
     def create(self, details: InitiativeDetails) -> int:
@@ -157,13 +207,6 @@ class InitiativeRepository:
             )
         return True
 
-    def set_archived(self, initiative_id: int, archived: bool) -> bool:
-        with closing(self._connect()) as connection, connection:
-            cursor = connection.execute(
-                'UPDATE initiatives SET archived = ? WHERE id = ?', (archived, initiative_id)
-            )
-            return bool(cursor.rowcount)
-
     @staticmethod
     def _values(details: InitiativeDetails) -> tuple:
         return (
@@ -177,7 +220,7 @@ class InitiativeRepository:
 
     @staticmethod
     def _set_categories(
-        connection: sqlite3.Connection, initiative_id: int, categories: Tuple[str, ...]
+        connection: sqlite3.Connection, item_id: int, categories: Tuple[str, ...], *, note: bool = False,
     ) -> None:
         for category in categories:
             key = category.casefold()
@@ -185,10 +228,11 @@ class InitiativeRepository:
                 INSERT INTO categories (name, normalized_name) VALUES (?, ?)
                 ON CONFLICT(normalized_name) DO NOTHING
             """, (category, key))
-            connection.execute("""
-                INSERT INTO initiative_categories (initiative_id, category_id)
+            table, column = ('note_categories', 'note_id') if note else ('initiative_categories', 'initiative_id')
+            connection.execute(f"""
+                INSERT INTO {table} ({column}, category_id)
                 SELECT ?, id FROM categories WHERE normalized_name = ?
-            """, (initiative_id, key))
+            """, (item_id, key))
 
     def category_names(self) -> List[str]:
         with closing(self._connect()) as connection:
@@ -205,13 +249,38 @@ class InitiativeRepository:
                 for row in connection.execute('SELECT id, name, archived FROM initiatives ORDER BY archived, name, id')
             }
 
+    def note_category_names(self) -> List[str]:
+        with closing(self._connect()) as connection:
+            return [row['name'] for row in connection.execute("""
+                SELECT c.name FROM categories AS c
+                WHERE EXISTS (SELECT 1 FROM note_categories WHERE category_id = c.id)
+                ORDER BY c.normalized_name
+            """)]
+
+    def delete_note_category(self, name: str) -> bool:
+        with self._write() as connection:
+            category = connection.execute(
+                'SELECT id FROM categories WHERE normalized_name = ?', (name.casefold(),),
+            ).fetchone()
+            if category is None:
+                return False
+            category_id = category['id']
+            removed = connection.execute('DELETE FROM note_categories WHERE category_id = ?', (category_id,))
+            if removed.rowcount:
+                connection.execute("""
+                    DELETE FROM categories WHERE id = ?
+                    AND NOT EXISTS (SELECT 1 FROM initiative_categories WHERE category_id = ?)
+                """, (category_id, category_id))
+            return bool(removed.rowcount)
+
     def save_note(
         self, details: NoteDetails, note_id: Optional[int] = None, *, images: Optional[dict[str, NoteImage]] = None,
     ) -> int:
         with self._write() as connection:
             if note_id is None:
                 cursor = connection.execute(
-                    'INSERT INTO notes (title, content) VALUES (?, ?)', (details.title, details.content)
+                    "INSERT INTO notes (title, content, created_on) VALUES (?, ?, date('now', 'localtime'))",
+                    (details.title, details.content),
                 )
                 note_id = cursor.lastrowid
             else:
@@ -223,6 +292,8 @@ class InitiativeRepository:
                 if not cursor.rowcount:
                     raise ValueError('No se encontró la nota.')
                 connection.execute('DELETE FROM note_initiatives WHERE note_id = ?', (note_id,))
+                connection.execute('DELETE FROM note_categories WHERE note_id = ?', (note_id,))
+            self._set_categories(connection, note_id, details.categories, note=True)
             connection.executemany(
                 'INSERT INTO note_initiatives (note_id, initiative_id) VALUES (?, ?)',
                 ((note_id, initiative_id) for initiative_id in details.initiative_ids),
@@ -255,6 +326,13 @@ class InitiativeRepository:
         notes = self._select_notes('n.id = ?', (note_id,))
         return notes[0] if notes else None
 
+    def delete_note(self, note_id: int) -> None:
+        with self._write() as connection:
+            connection.execute('DELETE FROM note_initiatives WHERE note_id = ?', (note_id,))
+            result = connection.execute('DELETE FROM notes WHERE id = ?', (note_id,))
+            if not result.rowcount:
+                raise ValueError('No se encontró la nota.')
+
     def list_notes(self, initiative_id: Optional[int] = None) -> list[Note]:
         if initiative_id is None:
             return self._select_notes('1', ())
@@ -265,21 +343,24 @@ class InitiativeRepository:
     def _select_notes(self, condition: str, parameters: tuple) -> list[Note]:
         with closing(self._connect()) as connection:
             rows = connection.execute(f"""
-                SELECT n.id, n.title, n.content, n.updated_at, l.initiative_id
+                SELECT n.id, n.title, n.content, n.updated_at, n.created_on, l.initiative_id, c.name AS category
                 FROM notes AS n LEFT JOIN note_initiatives AS l ON l.note_id = n.id
+                LEFT JOIN note_categories AS nc ON nc.note_id = n.id
+                LEFT JOIN categories AS c ON c.id = nc.category_id
                 WHERE {condition}
-                ORDER BY n.updated_at DESC, n.id DESC, l.initiative_id
+                ORDER BY n.updated_at DESC, n.id DESC, l.initiative_id, c.normalized_name
             """, parameters)
             notes = []
             for note_id, group in groupby(rows, key=lambda row: row['id']):
-                first = next(group)
-                linked_ids = ()
-                if first['initiative_id'] is not None:
-                    linked_ids = (first['initiative_id'], *(row['initiative_id'] for row in group))
+                rows_for_note = list(group)
+                first = rows_for_note[0]
+                linked_ids = tuple(dict.fromkeys(row['initiative_id'] for row in rows_for_note if row['initiative_id'] is not None))
+                categories = tuple(dict.fromkeys(row['category'] for row in rows_for_note if row['category'] is not None))
                 notes.append(Note(
                     note_id,
-                    NoteDetails(first['title'], first['content'], linked_ids),
+                    NoteDetails(first['title'], first['content'], linked_ids, categories),
                     datetime.fromisoformat(first['updated_at']),
+                    date.fromisoformat(first['created_on']),
                 ))
         return notes
 
@@ -298,7 +379,7 @@ class InitiativeRepository:
                 WITH entries(kind, id, title, text, initiative_id, initiative_name, archived) AS (
                     SELECT 'Iniciativas', id, name, description, id, '', archived FROM initiatives
                     UNION ALL
-                    SELECT 'Actividades', a.id, a.title, '', i.id, i.name, i.archived
+                    SELECT 'Actividades', a.id, a.title, a.description, i.id, i.name, i.archived
                     FROM activities AS a JOIN initiatives AS i ON i.id = a.initiative_id
                     UNION ALL
                     SELECT 'Avances', a.id, '', a.description, i.id, i.name, i.archived
@@ -334,14 +415,29 @@ class InitiativeRepository:
             )
         """, (archived, category.casefold()))
 
-    def add_activity(self, initiative_id: int, title: str) -> None:
-        title = title.strip()
-        if not title:
+    @staticmethod
+    def _activity_title(title: str) -> str:
+        if not title.strip():
             raise ValueError('Escribe un nombre para la actividad.')
+        return title.strip()
+
+    def add_activity(self, initiative_id: int, title: str, description: str = '') -> None:
         with closing(self._connect()) as connection, connection:
-            connection.execute(
-                'INSERT INTO activities (initiative_id, title) VALUES (?, ?)', (initiative_id, title)
+            result = connection.execute(
+                """INSERT INTO activities (initiative_id, title, description, created_on)
+                   VALUES (?, ?, ?, date('now', 'localtime'))""",
+                (initiative_id, self._activity_title(title), description.strip()),
             )
+            self._remember_work(connection, initiative_id, result.lastrowid, 'Actividad añadida')
+
+    def update_activity(self, initiative_id: int, activity_id: int, title: str, description: str) -> None:
+        with closing(self._connect()) as connection, connection:
+            result = connection.execute("""
+                UPDATE activities SET title = ?, description = ? WHERE initiative_id = ? AND id = ?
+            """, (self._activity_title(title), description.strip(), initiative_id, activity_id))
+            if not result.rowcount:
+                raise ValueError('No se encontró la actividad.')
+            self._remember_work(connection, initiative_id, activity_id, 'Actividad editada')
 
     def set_activity_completed(self, initiative_id: int, activity_id: int, completed: bool) -> None:
         with self._write() as connection:
@@ -350,9 +446,18 @@ class InitiativeRepository:
                 raise ValueError('Desbloquea la actividad antes de completarla.')
             connection.execute("""
                 UPDATE activities
-                SET completed = ?, is_next = CASE WHEN ? THEN 0 ELSE is_next END
-                WHERE id = ?
-            """, (completed, completed, activity_id))
+                SET completed = :completed,
+                    is_next = CASE WHEN :completed THEN 0 ELSE is_next END,
+                    completed_on = CASE
+                        WHEN NOT :completed THEN NULL
+                        WHEN completed = 0 THEN date('now', 'localtime')
+                        ELSE completed_on
+                    END
+                WHERE id = :activity_id
+            """, {'completed': completed, 'activity_id': activity_id})
+            if bool(activity['completed']) != completed:
+                action = 'Actividad completada' if completed else 'Actividad reabierta'
+                self._remember_work(connection, initiative_id, activity_id, action)
 
     def set_next_activity(self, initiative_id: int, activity_id: int, selected: bool) -> None:
         with self._write() as connection:
@@ -364,6 +469,84 @@ class InitiativeRepository:
                     'UPDATE activities SET is_next = 0 WHERE initiative_id = ? AND is_next = 1', (initiative_id,)
                 )
             connection.execute('UPDATE activities SET is_next = ? WHERE id = ?', (selected, activity_id))
+            if selected:
+                self._remember_work(connection, initiative_id, activity_id, 'Próximo paso elegido')
+
+    @staticmethod
+    def _remember_work(
+        connection: sqlite3.Connection, initiative_id: int, activity_id: int, action: str,
+    ) -> None:
+        connection.execute("""
+            INSERT INTO recent_work (initiative_id, activity_id, action) VALUES (?, ?, ?)
+            ON CONFLICT(initiative_id) DO UPDATE SET
+                activity_id = excluded.activity_id, action = excluded.action, occurred_at = excluded.occurred_at
+        """, (initiative_id, activity_id, action))
+
+    def workspace_updates(self) -> List[WorkspaceUpdate]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute("""
+                WITH events(occurred_at, title, action, initiative_id, activity_id, advance_id, note_id, priority) AS (
+                    SELECT w.occurred_at, a.title, w.action, w.initiative_id, w.activity_id, NULL, NULL, 3
+                    FROM recent_work AS w JOIN activities AS a ON a.id = w.activity_id
+                    UNION ALL
+                    SELECT recorded_at, description, 'Avance registrado', initiative_id, activity_id, id, NULL, 2
+                    FROM advances
+                    UNION ALL
+                    SELECT updated_at, title, 'Nota guardada', NULL, NULL, NULL, id, 1 FROM notes
+                ), ranked AS (
+                    SELECT e.*, coalesce(i.name, '') AS initiative_name,
+                           row_number() OVER (PARTITION BY e.initiative_id
+                               ORDER BY e.occurred_at DESC, e.priority DESC, e.advance_id DESC, e.note_id DESC) AS position
+                    FROM events AS e LEFT JOIN initiatives AS i ON i.id = e.initiative_id
+                    WHERE e.initiative_id IS NULL OR i.archived = 0
+                )
+                SELECT * FROM ranked WHERE position = 1
+                ORDER BY occurred_at DESC, priority DESC, initiative_id DESC
+            """)
+            return [
+                WorkspaceUpdate(
+                    datetime.fromisoformat(row['occurred_at']), row['title'], row['action'],
+                    row['initiative_id'], row['initiative_name'], row['activity_id'], row['advance_id'], row['note_id'],
+                )
+                for row in rows
+            ]
+
+    def sprint_anchor(self) -> Optional[date]:
+        with closing(self._connect()) as connection:
+            row = connection.execute('SELECT starts_on FROM sprint_settings WHERE id = 1').fetchone()
+        return date.fromisoformat(row['starts_on']) if row else None
+
+    def set_sprint_anchor(self, day: date) -> bool:
+        with closing(self._connect()) as connection, connection:
+            cursor = connection.execute("""
+                INSERT INTO sprint_settings (id, starts_on) VALUES (1, ?)
+                ON CONFLICT(id) DO NOTHING
+            """, (day.isoformat(),))
+            return bool(cursor.rowcount)
+
+    def sprint_activities(self, sprint: Sprint) -> List[SprintActivity]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute("""
+                SELECT a.id, a.title, a.description, a.initiative_id, i.name AS initiative_name,
+                       i.archived, a.created_on, a.completed_on, a.completed
+                FROM activities AS a JOIN initiatives AS i ON i.id = a.initiative_id
+                WHERE COALESCE(a.completed_on, a.created_on) BETWEEN ? AND ?
+                ORDER BY COALESCE(a.completed_on, a.created_on) DESC, a.id DESC
+            """, (sprint.starts_on.isoformat(), sprint.ends_on.isoformat()))
+            return [
+                SprintActivity(
+                    row['id'], row['title'], row['description'], row['initiative_id'], row['initiative_name'],
+                    bool(row['archived']), date.fromisoformat(row['created_on']) if row['created_on'] else None,
+                    date.fromisoformat(row['completed_on']) if row['completed_on'] else None, bool(row['completed']),
+                )
+                for row in rows
+            ]
+
+    def sprint_notes(self, sprint: Sprint) -> List[Note]:
+        notes = self._select_notes(
+            'n.created_on BETWEEN ? AND ?', (sprint.starts_on.isoformat(), sprint.ends_on.isoformat())
+        )
+        return sorted(notes, key=lambda note: (note.created_on, note.id), reverse=True)
 
     def set_activity_blockage(
         self, initiative_id: int, activity_id: int, blockage: Optional[BlockageDetails]
@@ -421,7 +604,8 @@ class InitiativeRepository:
 
         with closing(self._connect()) as connection:
             rows = connection.execute(f"""
-                SELECT i.id AS initiative_id, a.id AS activity_id, a.title, a.completed, a.is_next,
+                SELECT i.id AS initiative_id, a.id AS activity_id, a.title, a.description, a.completed, a.is_next,
+                       a.created_on, a.completed_on,
                        ib.reason AS initiative_reason, ib.dependency AS initiative_dependency,
                        ab.reason AS activity_reason, ab.dependency AS activity_dependency
                 FROM initiatives AS i
@@ -445,6 +629,9 @@ class InitiativeRepository:
                             completed=bool(row['completed']),
                             is_next=bool(row['is_next']),
                             blockage=self._read_blockage(row, 'activity'),
+                            description=row['description'],
+                            created_on=date.fromisoformat(row['created_on']) if row['created_on'] else None,
+                            completed_on=date.fromisoformat(row['completed_on']) if row['completed_on'] else None,
                         )
                         for row in group_rows if row['activity_id'] is not None
                     ),

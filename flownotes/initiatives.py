@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
 from typing import Optional, Tuple
 
@@ -17,6 +17,13 @@ class Priority(str, Enum):
     MEDIUM = 'Media'
     HIGH = 'Alta'
 
+def normalize_categories(values: tuple[str, ...]) -> tuple[str, ...]:
+    categories = {}
+    for value in values:
+        category = ' '.join(value.split())
+        if category:
+            categories.setdefault(category.casefold(), category)
+    return tuple(categories.values())
 
 @dataclass(frozen=True)
 class InitiativeDetails:
@@ -35,15 +42,9 @@ class InitiativeDetails:
         if self.start_date and self.due_date and self.due_date < self.start_date:
             raise ValueError('La fecha de entrega no puede ser anterior a la de inicio.')
 
-        categories = {}
-        for category in self.categories:
-            category = ' '.join(category.split())
-            if category:
-                categories.setdefault(category.casefold(), category)
-
         object.__setattr__(self, 'name', name)
         object.__setattr__(self, 'description', self.description.strip())
-        object.__setattr__(self, 'categories', tuple(categories.values()))
+        object.__setattr__(self, 'categories', normalize_categories(self.categories))
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,9 @@ class Activity:
     completed: bool
     is_next: bool
     blockage: Optional[BlockageDetails] = None
+    description: str = ''
+    created_on: Optional[date] = None
+    completed_on: Optional[date] = None
 
 
 @dataclass(frozen=True)
@@ -104,3 +108,15 @@ class TimelineEntry:
     activity: Optional[str]
     dependency: str
     id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class WorkspaceUpdate:
+    occurred_at: datetime
+    title: str
+    action: str
+    initiative_id: Optional[int]
+    initiative_name: str
+    activity_id: Optional[int]
+    advance_id: Optional[int]
+    note_id: Optional[int]
