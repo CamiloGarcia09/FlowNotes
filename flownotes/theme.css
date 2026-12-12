@@ -295,6 +295,30 @@ body, body.body--dark {
 .flow-progress.is-complete .flow-progress-fill { background: var(--flow-success); }
 .flow-progress.is-complete .flow-progress-value { color: var(--flow-success); }
 .flow-initiative-list { display: grid; gap: 10px; width: 100%; }
+.flow-initiatives-welcome {
+    padding: clamp(20px, 4vw, 44px);
+    background:
+        radial-gradient(ellipse at top left, #a394ff29, transparent 65%),
+        linear-gradient(115deg, #241d39, #1b182c 65%, #171923);
+    border-color: #453761;
+}
+
+.flow-initiatives-welcome-title {
+    margin: 0;
+    color: var(--flow-text);
+    font-family: 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
+    font-size: clamp(1.875rem, 4.5vw, 3.25rem);
+    font-weight: 400;
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+}
+
+.flow-initiatives-welcome-title span {
+    color: #c6baff;
+    font-weight: 600;
+    text-shadow: 0 0 24px #a394ff40;
+}
+
 .flow-priority-board {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

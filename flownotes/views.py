@@ -6,6 +6,7 @@ from html import escape
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
+from fastapi.responses import RedirectResponse
 from nicegui import app, ui
 
 from .backup_views import register_backup_page
@@ -17,7 +18,6 @@ from .search_views import register_search_page
 from .sprint_views import register_sprint_page
 from .storage import InitiativeRepository
 from .tracking_views import blockage_inputs, daily_tracking
-from .workspace_views import workspace, workspace_date
 
 logger = logging.getLogger(__name__)
 
@@ -220,20 +220,18 @@ def register_pages(repository: InitiativeRepository) -> None:
     register_backup_page(BackupManager(repository.database_path), repository)
 
     @ui.page('/')
-    def focus() -> None:
-        today = date.today()
-        with layout('Enfoque', repository).classes(add='flow-home', remove='gap-6'):
-            with ui.row().classes('flow-home-top w-full items-center justify-between gap-2'):
-                ui.label('Enfoque').classes('flow-kicker')
-                ui.label(workspace_date(today)).classes('flow-muted text-sm')
-            with heading('¿En qué vamos a trabajar hoy?', 'Bienvenido, Ing. Camilo. ¡Qué alegría volver a verte!'):
-                _create_button(repository).props(add='outline dense', remove='unelevated')
-            workspace(repository, today)
+    def home() -> RedirectResponse:
+        return RedirectResponse('/iniciativas')
 
     @ui.page('/iniciativas')
     def initiatives(finalizadas: bool = False) -> None:
         with layout('Iniciativas', repository):
-            with heading('Iniciativas', 'Organiza tus compromisos y consulta su estado.'):
+            with ui.row().classes('flow-panel flow-initiatives-welcome w-full items-center justify-between gap-4'):
+                ui.html(
+                    '<h1 class="flow-initiatives-welcome-title flow-wrap">'
+                    'Bienvenido <span>Ing. Camilo</span></h1>',
+                    sanitize=False,
+                )
                 _create_button(repository)
             with ui.row().classes('items-center gap-1'):
                 for label, target, selected in (

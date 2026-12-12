@@ -35,7 +35,6 @@ def layout(section: str, repository: InitiativeRepository) -> ui.column:
                 desktop_toggle.on('click', js_handler='event => window.flowToggleSidebar(event.currentTarget)')
             with ui.element('nav').props('aria-label="Navegación principal"').classes('flow-sidebar-nav'):
                 for name, target, glyph in (
-                    ('Enfoque', '/', 'layout-dashboard'),
                     ('Iniciativas', '/iniciativas', 'folder'),
                     ('Sprints', '/sprints', 'calendar-clock'),
                     ('Notas', '/notas', 'notebook-pen'),
