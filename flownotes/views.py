@@ -11,7 +11,7 @@ from nicegui import app, ui
 
 from .backup_views import register_backup_page
 from .backups import BackupManager
-from .components import badge, heading, layout, line_icon, panel_section, progress_meter
+from .components import PRIORITY_TONES, badge, heading, layout, line_icon, panel_section, progress_meter
 from .initiatives import BlockageDetails, Initiative, InitiativeDetails, Priority, Status, Tracking
 from .note_views import register_note_pages
 from .search_views import register_search_page
@@ -28,12 +28,6 @@ STATUS_TONES = {
     Status.BLOCKED.value: 'red',
     Status.COMPLETED.value: 'green',
 }
-PRIORITY_TONES = {
-    Priority.LOW.value: 'neutral',
-    Priority.MEDIUM.value: 'neutral',
-    Priority.HIGH.value: 'amber',
-}
-
 def _create_button(repository: InitiativeRepository) -> ui.button:
     with ui.dialog() as dialog, ui.card().classes('flow-form-section w-full max-w-md p-5 gap-4'):
         ui.label('Nueva iniciativa').classes('text-xl font-semibold')
@@ -65,6 +59,7 @@ def _create_button(repository: InitiativeRepository) -> ui.button:
 
 def _initiative_rows(
     initiatives: list[Initiative], tracking: Optional[dict[int, Tracking]],
+    *, show_priority: bool = False,
 ) -> None:
     with ui.column().classes('flow-initiative-list'):
         for initiative in initiatives:
@@ -72,27 +67,31 @@ def _initiative_rows(
             target = f'/iniciativas/{initiative.id}'
             tone = STATUS_TONES[details.status.value]
             summary = tracking.get(initiative.id, Tracking()) if tracking is not None else None
-            with ui.element('article').classes('flow-initiative-card flow-panel'):
+            with ui.link(target=target).classes('flow-initiative-card flow-panel') as card:
                 with ui.row().classes('w-full items-center justify-between gap-3'):
                     with ui.row().classes('items-center gap-3 min-w-0 max-w-full flex-nowrap'):
-                        with ui.element('span').classes('flow-list-icon').props(f'data-tone={tone}'):
+                        folder_tone = tone if details.status == Status.COMPLETED else PRIORITY_TONES[details.priority.value]
+                        with ui.element('span').classes('flow-list-icon').props(f'data-tone={folder_tone}'):
                             line_icon('folder')
                         with ui.column().classes('gap-1 min-w-0'):
-                            ui.link(details.name, target).classes('flow-link font-semibold flow-wrap')
+                            title = ui.label(details.name).classes('font-semibold flow-wrap')
+                            card.props(f'aria-labelledby=c{title.id}')
                             if details.categories:
                                 ui.label(' · '.join(details.categories)).classes('flow-muted text-sm flow-wrap')
-                    badge(details.status.value, tone)
+                    with ui.row().classes('items-center gap-2'):
+                        badge(details.status.value, tone)
+                        if show_priority:
+                            badge(f'Prioridad {details.priority.value.lower()}', PRIORITY_TONES[details.priority.value])
                 if summary and summary.progress is not None:
                     completed = len(summary.activities) - summary.pending_count
                     progress_meter(summary.progress, f'{completed} de {len(summary.activities)} actividades')
-                with ui.row().classes('w-full items-center justify-between gap-2 text-sm'):
-                    ui.label(
-                        f'Entrega: {details.due_date:%d/%m/%Y}' if details.due_date else 'Sin fecha de entrega'
-                    ).classes('flow-muted')
-                    if summary and summary.next_activity and details.status != Status.BLOCKED:
-                        ui.link(f'Próximo paso: {summary.next_activity.title}', target).classes(
-                            'flow-accent text-sm flow-wrap underline-offset-2 hover:underline'
-                        )
+                ui.label(
+                    f'Entrega: {details.due_date:%d/%m/%Y}' if details.due_date else 'Sin fecha de entrega'
+                ).classes('flow-initiative-date')
+                if summary and summary.next_activity and details.status != Status.BLOCKED:
+                    with ui.column().classes('flow-initiative-next'):
+                        ui.label('Próximo paso:').classes('flow-kicker')
+                        ui.label(summary.next_activity.title).classes('flow-wrap')
 
 
 def _tone_select(label: str, value: str, tones: Mapping[str, str]) -> ui.select:
@@ -209,15 +208,16 @@ def register_pages(repository: InitiativeRepository) -> None:
     directory = Path(__file__).resolve().parent
     app.add_static_files('/flownotes-assets', directory / 'assets')
     app.colors(
-        primary='#A394FF', dark='#151923', dark_page='#0B0D13', positive='#53DDB0',
-        negative='#F87185', warning='#F3BC77',
+        primary='#72D9D0', dark='#1D2738', dark_page='#101520', positive='#82DFC0',
+        negative='#FF9299', warning='#FFC36D',
     )
     ui.add_css(directory / 'theme.css', shared=True)
     ui.add_head_html('<script src="/flownotes-assets/workspace.js"></script>', shared=True)
+    ui.add_head_html('<script defer src="/flownotes-assets/workspace-motion.js"></script>', shared=True)
     register_note_pages(repository)
     register_search_page(repository)
     register_sprint_page(repository)
-    register_backup_page(BackupManager(repository.database_path), repository)
+    register_backup_page(BackupManager(repository.database_path))
 
     @ui.page('/')
     def home() -> RedirectResponse:
@@ -225,43 +225,79 @@ def register_pages(repository: InitiativeRepository) -> None:
 
     @ui.page('/iniciativas')
     def initiatives(finalizadas: bool = False) -> None:
-        with layout('Iniciativas', repository):
-            with ui.row().classes('flow-panel flow-initiatives-welcome w-full items-center justify-between gap-4'):
+        with layout('Iniciativas'):
+            items = [
+                item for item in repository.list()
+                if (item.details.status == Status.COMPLETED) == finalizadas
+            ]
+            by_priority = {
+                priority: [item for item in items if item.details.priority == priority]
+                for priority in (Priority.HIGH, Priority.MEDIUM, Priority.LOW)
+            }
+            with ui.element('header').classes('flow-page-banner flow-board-banner'):
+                ui.html('<flownotes-motion effect="beam"></flownotes-motion>', sanitize=False).classes(
+                    'flow-banner-effect'
+                ).props('aria-hidden=true')
                 ui.html(
-                    '<h1 class="flow-initiatives-welcome-title flow-wrap">'
+                    '<h1 class="flow-display-title flow-wrap">'
                     'Bienvenido <span>Ing. Camilo</span></h1>',
                     sanitize=False,
                 )
                 _create_button(repository)
-            with ui.row().classes('items-center gap-1'):
-                for label, target, selected in (
-                    ('Activas', '/iniciativas', not finalizadas),
-                    ('Finalizadas', '/iniciativas?finalizadas=true', finalizadas),
-                ):
-                    link = ui.link(label, target).classes('flow-link flow-nav text-sm')
-                    if selected:
-                        link.props('aria-current=page')
+            with ui.row().classes('flow-board-controls w-full items-center justify-between'):
+                with ui.element('nav').classes('flow-initiative-filters').props('aria-label="Estado de las iniciativas"'):
+                    for label, target, selected in (
+                        ('Activas', '/iniciativas', not finalizadas),
+                        ('Finalizadas', '/iniciativas?finalizadas=true', finalizadas),
+                    ):
+                        link = ui.link(label, target).classes('flow-link flow-nav text-sm')
+                        if selected:
+                            link.props('aria-current=page')
+                if finalizadas:
+                    metrics = tuple(
+                        (f'Prioridad {priority.value.lower()}', len(group), PRIORITY_TONES[priority.value])
+                        for priority, group in by_priority.items()
+                    )
+                else:
+                    metrics = (
+                        ('Activas', len(items), ''),
+                        ('En progreso', sum(item.details.status == Status.IN_PROGRESS for item in items), ''),
+                        ('Bloqueadas', sum(item.details.status == Status.BLOCKED for item in items), ''),
+                    )
+                tiles = ''.join(
+                    f'<div class="flow-overview-tile" data-value="{value}" data-label="{label}" data-tone="{tone}">'
+                    f'<span>{value}</span><span>{label}</span></div>'
+                    for label, value, tone in metrics
+                )
+                ui.html(
+                    '<flownotes-motion effect="overview" role="group" aria-label="Resumen de iniciativas">'
+                    f'<div class="flow-overview-grid flow-overview-static">{tiles}</div>'
+                    '</flownotes-motion>',
+                    sanitize=False,
+                ).classes('flow-board-overview')
 
-            items = repository.list()
-            items = [item for item in items if (item.details.status == Status.COMPLETED) == finalizadas]
             if not items:
                 empty = 'Todavía no tienes iniciativas finalizadas.' if finalizadas else (
                     'Todavía no hay iniciativas. Crea una para empezar.'
                 )
                 ui.label(empty).classes('flow-muted')
-            tracking = None if finalizadas else repository.tracking()
+            if finalizadas:
+                if items:
+                    _initiative_rows(items, None, show_priority=True)
+                return
+            tracking = repository.tracking()
             with ui.element('div').classes('flow-priority-board'):
-                for priority, tone in (
-                    (Priority.HIGH, 'amber'), (Priority.MEDIUM, 'violet'), (Priority.LOW, 'blue'),
-                ):
-                    group = [item for item in items if item.details.priority == priority]
+                for priority, group in by_priority.items():
+                    tone = PRIORITY_TONES[priority.value]
                     label = f'Prioridad {priority.value.lower()}'
                     with ui.element('section').classes('flow-panel flow-priority-column').props(
                         f'data-tone={tone} aria-label="{label}"'
                     ):
                         with ui.row().classes('flow-priority-heading w-full items-center justify-between gap-2'):
                             ui.label(label).classes('font-semibold').props('role=heading aria-level=2')
-                            badge(str(len(group)), tone)
+                            ui.label(str(len(group))).classes('flow-priority-count').props(
+                                f'aria-label="{len(group)} iniciativas"'
+                            )
                         if group:
                             _initiative_rows(group, tracking)
                         else:
@@ -270,12 +306,7 @@ def register_pages(repository: InitiativeRepository) -> None:
     @ui.page('/iniciativas/{initiative_id}')
     def initiative_detail(initiative_id: int, actividad: Optional[int] = None, avance: Optional[int] = None) -> None:
         initiative = repository.get(initiative_id)
-        with layout('Iniciativas', repository).classes(add='gap-3', remove='gap-6'):
-            back_target = (
-                '/iniciativas?finalizadas=true'
-                if initiative and initiative.details.status == Status.COMPLETED else '/iniciativas'
-            )
-            ui.link('← Volver a iniciativas', back_target).classes('flow-link text-sm')
+        with layout('Iniciativas').classes(add='gap-3', remove='gap-6'):
             if initiative is None:
                 heading('Iniciativa no encontrada', 'Selecciona una iniciativa del listado.')
                 return
@@ -290,12 +321,12 @@ def register_pages(repository: InitiativeRepository) -> None:
                     completed = len(snapshot.activities) - snapshot.pending_count
                     progress_meter(snapshot.progress, f'{completed} de {len(snapshot.activities)} actividades')
 
-            with ui.column().classes('flow-panel flow-initiative-hero w-full gap-3').props(
+            with ui.column().classes('flow-page-banner flow-initiative-hero w-full gap-3').props(
                 f'data-tone={tone}'
             ):
                 with ui.row().classes('w-full items-center justify-between gap-3'):
                     with ui.column().classes('min-w-0 gap-1'):
-                        ui.label(details.name).classes('flow-initiative-title text-3xl font-semibold').props(
+                        ui.label(details.name).classes('flow-display-title flow-wrap').props(
                             'role=heading aria-level=1'
                         )
                         with ui.row().classes('items-center gap-x-2 gap-y-1'):
@@ -305,6 +336,10 @@ def register_pages(repository: InitiativeRepository) -> None:
                                 f'Entrega: {details.due_date:%d/%m/%Y}' if details.due_date else 'Sin fecha de entrega'
                             )
                             ui.label(deadline).classes('flow-muted text-sm')
+                            created_on = initiative.created_on
+                            ui.label(
+                                f'Creada: {created_on:%d/%m/%Y}' if created_on else 'Creada: fecha no registrada'
+                            ).classes('flow-muted text-sm')
                     with ui.row().classes('items-center gap-2'):
                         ui.button(
                             'Editar iniciativa', icon='edit', on_click=lambda: _open_editor(initiative.id, repository),

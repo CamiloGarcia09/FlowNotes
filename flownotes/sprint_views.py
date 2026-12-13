@@ -240,7 +240,7 @@ def register_sprint_page(repository: InitiativeRepository) -> None:
     @ui.page('/sprints')
     def sprints(sprint: Optional[int] = None, mes: Optional[date] = None) -> None:
         anchor = repository.sprint_anchor()
-        with layout('Sprints', repository):
+        with layout('Sprints'):
             heading('Sprints', 'Consulta las actividades y notas de cada período para preparar tu retrospectiva.')
             if anchor is None:
                 _sprint_setup(repository)
