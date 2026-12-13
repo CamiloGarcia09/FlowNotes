@@ -6,7 +6,6 @@ from nicegui import app, run, ui
 
 from .backups import BackupCopy, BackupManager
 from .components import badge, heading, layout, panel_section
-from .storage import InitiativeRepository
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +54,7 @@ def _confirm_restore(backup: BackupCopy, backups: BackupManager, refreshed: Call
     dialog.open()
 
 
-def register_backup_page(backups: BackupManager, repository: InitiativeRepository) -> None:
+def register_backup_page(backups: BackupManager) -> None:
     backups.initialize()
 
     async def scheduled_backup() -> None:
@@ -69,7 +68,7 @@ def register_backup_page(backups: BackupManager, repository: InitiativeRepositor
     @ui.page('/configuracion')
     def configuration() -> None:
         folder = backups.folder()
-        with layout('Configuración', repository):
+        with layout('Configuración'):
             heading('Configuración', 'Administra las copias de seguridad de tu trabajo.')
             with panel_section('Carpeta de copias', 'folder'):
                 path = ui.input('Ruta de la carpeta local', value=str(folder) if folder else '').props(

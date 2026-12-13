@@ -13,7 +13,7 @@ from .notes import NOTE_IMAGE_REFERENCE, Note, NoteDetails, NoteImage, SearchRes
 from .sprints import Sprint, SprintActivity
 
 DATABASE_APPLICATION_ID = 0x464C4E4F
-DATABASE_SCHEMA_VERSION = 7
+DATABASE_SCHEMA_VERSION = 8
 
 
 def _search_text(value: str) -> str:
@@ -53,6 +53,7 @@ class InitiativeRepository:
                     priority TEXT NOT NULL,
                     start_date TEXT,
                     due_date TEXT,
+                    created_on TEXT,
                     archived INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS categories (
@@ -140,6 +141,9 @@ class InitiativeRepository:
                     starts_on TEXT NOT NULL
                 );
             """)
+            initiative_columns = {column['name'] for column in connection.execute('PRAGMA table_info(initiatives)')}
+            if 'created_on' not in initiative_columns:
+                connection.execute('ALTER TABLE initiatives ADD COLUMN created_on TEXT')
             advance_columns = {column['name'] for column in connection.execute('PRAGMA table_info(advances)')}
             if 'activity_id' not in advance_columns:
                 connection.execute('ALTER TABLE advances ADD COLUMN activity_id INTEGER REFERENCES activities(id)')
@@ -178,8 +182,8 @@ class InitiativeRepository:
     def create(self, details: InitiativeDetails) -> int:
         with closing(self._connect()) as connection, connection:
             cursor = connection.execute("""
-                INSERT INTO initiatives (name, description, status, priority, start_date, due_date)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO initiatives (name, description, status, priority, start_date, due_date, created_on)
+                VALUES (?, ?, ?, ?, ?, ?, date('now', 'localtime'))
             """, self._values(details))
             initiative_id = cursor.lastrowid
             self._set_categories(connection, initiative_id, details.categories)
@@ -704,6 +708,7 @@ class InitiativeRepository:
                 initiatives.append(Initiative(
                     id=initiative_id,
                     archived=bool(first['archived']),
+                    created_on=date.fromisoformat(first['created_on']) if first['created_on'] else None,
                     details=InitiativeDetails(
                         name=first['name'],
                         description=first['description'],

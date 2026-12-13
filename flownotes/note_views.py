@@ -80,12 +80,11 @@ def _editor(
     topics = (category,) if category in topic_options else ()
     details = note.details if note else NoteDetails('Nueva nota', initiative_ids=selected, categories=topics)
     back = '/notas' + _note_query(initiative_id if initiative_id in options else None, category)
-    with layout('Notas', repository):
-        ui.link('← Volver a notas', back).classes('flow-link text-sm')
+    with layout('Notas'):
         with heading(details.title, 'Edita y da formato a tus apuntes.'):
             if note:
                 _last_updated(note)
-        with panel_section('Contenido de la nota', 'description'):
+        with panel_section('Contenido de la nota', 'description').classes('flow-note-editor'):
             title = ui.input('Título', value=details.title if note else '').props('outlined stack-label').classes('w-full')
             categories = ui.select(
                 topic_options, value=list(details.categories), label='Categorías (opcional)',
@@ -238,9 +237,7 @@ def register_note_pages(repository: InitiativeRepository) -> None:
     @ui.page('/notas')
     def notes(iniciativa: Optional[int] = None, categoria: Optional[str] = None) -> None:
         names = repository.initiative_names()
-        with layout('Notas', repository):
-            if iniciativa is not None:
-                ui.link('← Volver a la iniciativa', f'/iniciativas/{iniciativa}').classes('flow-link text-sm')
+        with layout('Notas'):
             description = (
                 'Apuntes técnicos, ideas y reuniones.' if iniciativa is None
                 else f'Notas vinculadas a {names.get(iniciativa, "la iniciativa")}.'
@@ -299,7 +296,7 @@ def register_note_pages(repository: InitiativeRepository) -> None:
                             with ui.element('span').classes('flow-list-icon'):
                                 line_icon('file-text')
                             ui.link(note.details.title, f'/notas/{note.id}{suffix}').classes(
-                                'flow-link font-semibold flow-wrap'
+                                'flow-link flow-note-card-link font-semibold flow-wrap'
                             )
                         if note.details.categories:
                             with ui.row().classes('gap-1'):
@@ -310,7 +307,7 @@ def register_note_pages(repository: InitiativeRepository) -> None:
                             ui.label(shorten(excerpt, width=140)).classes('flow-muted text-sm flow-wrap')
                         for initiative_id in note.details.initiative_ids:
                             ui.link(names.get(initiative_id, 'Iniciativa'), f'/iniciativas/{initiative_id}').classes(
-                                'flow-accent text-sm flow-wrap'
+                                'flow-accent flow-note-initiative-link text-sm flow-wrap'
                             )
                         with ui.element('div').classes('flow-note-card-date w-full'):
                             _last_updated(note)
@@ -323,8 +320,7 @@ def register_note_pages(repository: InitiativeRepository) -> None:
     def note_detail(note_id: int, iniciativa: Optional[int] = None, categoria: Optional[str] = None) -> None:
         note = repository.get_note(note_id)
         if note is None:
-            with layout('Notas', repository):
+            with layout('Notas'):
                 heading('Nota no encontrada', 'Selecciona una nota del listado.')
-                ui.link('Volver a notas', '/notas').classes('flow-link')
             return
         _editor(repository, drafts, note, iniciativa, categoria)

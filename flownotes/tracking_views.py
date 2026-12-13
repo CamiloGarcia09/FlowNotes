@@ -233,6 +233,12 @@ def daily_tracking(
                 ui.label(activity.description).classes(
                     'flow-muted flow-work-preview flow-wrap whitespace-pre-wrap text-sm pl-2 pb-2'
                 )
+            label, day = (
+                ('Finalizada', activity.completed_on) if activity.completed else ('Creada', activity.created_on)
+            )
+            ui.label(f'{label}: {day:%d/%m/%Y}' if day else f'{label}: fecha no registrada').classes(
+                'flow-muted text-xs pl-2 pb-2'
+            )
             if activity.is_next or activity.blockage:
                 with ui.row().classes('items-start gap-2 pl-2 pb-2'):
                     if activity.is_next:

@@ -23,9 +23,9 @@ def register_search_page(repository: InitiativeRepository) -> None:
     @ui.page('/buscar')
     def search(q: str = '') -> None:
         query = q.strip()
-        with layout('Buscar', repository):
+        with layout('Buscar'):
             heading('Búsqueda general', 'Encuentra iniciativas, actividades, avances y notas desde un solo lugar.')
-            with ui.row().classes('w-full items-center gap-2'):
+            with ui.row().classes('flow-panel flow-search-bar w-full items-center gap-2'):
                 field = ui.input('Buscar en FlowNotes', value=query).props('outlined dense autofocus').classes(
                     'grow min-w-0'
                 )
@@ -40,7 +40,9 @@ def register_search_page(repository: InitiativeRepository) -> None:
                 return
             groups = repository.search(query)
             if not groups:
-                ui.label('No se encontraron resultados. Prueba con otras palabras.').classes('flow-muted')
+                ui.label('No se encontraron resultados. Prueba con otras palabras.').classes(
+                    'flow-panel flow-muted w-full p-4'
+                )
             for kind in ('Iniciativas', 'Actividades', 'Avances', 'Notas'):
                 results = groups.get(kind)
                 if not results:
@@ -49,7 +51,7 @@ def register_search_page(repository: InitiativeRepository) -> None:
                     ui.label(kind).classes('text-lg font-semibold mb-2').props('role=heading aria-level=2')
                     with ui.column().classes('flow-panel flow-divide w-full gap-0'):
                         for result in results:
-                            with ui.column().classes('w-full gap-1 px-4 py-3'):
+                            with ui.column().classes('flow-result-row w-full gap-1 px-4 py-3'):
                                 title = result.title or shorten(result.text, width=140, placeholder='…')
                                 ui.link(title, _result_link(kind, result)).classes('flow-link font-semibold flow-wrap')
                                 if result.initiative_name:

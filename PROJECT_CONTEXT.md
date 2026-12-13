@@ -27,7 +27,8 @@ FlowNotes es una aplicación local y personal para organizar compromisos de inge
 - Versiones objetivo: **Python 3.9.12** y **NiceGUI 3.6.1**. `requirements.txt` fija NiceGUI y las dependencias del Markdown local y de la validación de imágenes.
 - `main.py` inicializa SQLite y arranca la interfaz local. `flownotes/views.py` contiene las páginas y `flownotes/tracking_views.py` contiene el checklist y la línea de tiempo. `flownotes/initiatives.py` contiene el modelo y las validaciones, y `flownotes/storage.py` gestiona la persistencia con `sqlite3`.
 - La base `data/flownotes.sqlite3` se crea o amplía al arrancar, conservando las iniciativas existentes. La carpeta de copias se guarda por separado en `data/backup_settings.sqlite3`, por lo que no cambia al restaurar. El directorio `data/`, las copias generadas y el entorno `.venv/` quedan fuera de Git.
-- El tema **Midnight Aurora** usa superficies oscuras, violeta para acciones y progreso, menta para completar, ámbar para advertencias y rosa para bloqueos. Geist, JetBrains Mono y los iconos Lucide de la navegación se sirven localmente. La barra lateral es plegable en escritorio y se abre desde el encabezado en móvil.
+- La interfaz usa superficies azul noche y turquesa glaciar para las acciones principales. Las prioridades mantienen sus propios colores: azul para Baja, violeta para Media y ámbar para Alta. Geist, JetBrains Mono, los iconos Lucide y el paquete de animaciones se sirven localmente. La barra lateral muestra solo iconos en escritorio y se abre con un botón en móvil.
+- El paquete de animaciones integra componentes de Motion Primitives, React Bits y Magic UI. Se reconstruye con `npm ci` y `npm run build` desde `frontend/`; la aplicación usa el paquete compilado y no necesita Node para arrancar.
 
 En PowerShell, desde la raíz, con un `python.exe` de la versión objetivo:
 

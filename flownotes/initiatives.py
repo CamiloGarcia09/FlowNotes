@@ -52,6 +52,7 @@ class Initiative:
     id: int
     details: InitiativeDetails
     archived: bool
+    created_on: Optional[date] = None
 
 
 @dataclass(frozen=True)
