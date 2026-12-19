@@ -11,7 +11,7 @@ from nicegui import app, ui
 
 from .backup_views import register_backup_page
 from .backups import BackupManager
-from .components import PRIORITY_TONES, badge, heading, layout, line_icon, panel_section, progress_meter
+from .components import LOGO_PATH, LOGO_URL, PRIORITY_TONES, badge, heading, layout, line_icon, panel_section, progress_meter
 from .initiatives import BlockageDetails, Initiative, InitiativeDetails, Priority, Status, Tracking
 from .note_views import register_note_pages
 from .search_views import register_search_page
@@ -205,6 +205,7 @@ def _open_editor(initiative_id: int, repository: InitiativeRepository) -> None:
 
 
 def register_pages(repository: InitiativeRepository) -> None:
+    app.add_static_file(local_file=LOGO_PATH, url_path=LOGO_URL)
     directory = Path(__file__).resolve().parent
     app.add_static_files('/flownotes-assets', directory / 'assets')
     app.colors(

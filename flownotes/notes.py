@@ -6,8 +6,9 @@ from typing import Optional
 from .initiatives import normalize_categories
 
 NOTE_IMAGE_PATH = r'/notas/imagenes/([0-9a-f]{32})'
+NOTE_IMAGE_LAYOUT = r'#flow-(?:[1-9][0-9]|100)-(?:left|center|right)'
 NOTE_IMAGE_REFERENCE = re.compile(NOTE_IMAGE_PATH + r'(?![0-9a-zA-Z])')
-NOTE_IMAGE_MARKUP = re.compile(r'!\[[^\]\n]*\]\(' + NOTE_IMAGE_PATH + r'\)')
+NOTE_IMAGE_MARKUP = re.compile(r'(?<!!)(?<!\\)!\[[^\]\n]*\]\(' + NOTE_IMAGE_PATH + rf'(?:{NOTE_IMAGE_LAYOUT})?\)')
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class NoteDetails:
     content: str = ''
     initiative_ids: tuple[int, ...] = ()
     categories: tuple[str, ...] = ()
+    activity_ids: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         title = self.title.strip()
@@ -30,6 +32,7 @@ class NoteDetails:
         object.__setattr__(self, 'title', title)
         object.__setattr__(self, 'initiative_ids', tuple(dict.fromkeys(self.initiative_ids)))
         object.__setattr__(self, 'categories', normalize_categories(self.categories))
+        object.__setattr__(self, 'activity_ids', tuple(dict.fromkeys(self.activity_ids)))
 
 
 @dataclass(frozen=True)

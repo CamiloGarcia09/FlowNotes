@@ -12,6 +12,7 @@ from .storage import InitiativeRepository
 logger = logging.getLogger(__name__)
 
 TIMELINE_TONES = {'Avance': 'violet', 'Bloqueo': 'red', 'Desbloqueo': 'green'}
+ACTIVITIES_PER_PAGE = 5
 
 
 def blockage_inputs(blockage: Optional[BlockageDetails] = None) -> tuple[ui.textarea, ui.input]:
@@ -59,20 +60,24 @@ def _block_dialog(
 
 def _advance_dialog(
     activities: tuple[Activity, ...], submit: Callable[[date, str, Optional[int]], None], saved: Callable[[], None],
+    *, entry: Optional[TimelineEntry] = None,
 ) -> None:
     with ui.dialog() as dialog, ui.card().classes('flow-form-section w-full max-w-md gap-4'):
         dialog.on('hide', dialog.delete)
-        ui.label('Registrar avance').classes('text-lg font-semibold')
-        description = ui.textarea('¿Qué avanzó?').props('outlined stack-label rows=3').classes('w-full')
+        ui.label('Editar avance' if entry else 'Registrar avance').classes('text-lg font-semibold')
+        description = ui.textarea('¿Qué avanzó?', value=entry.text if entry else '').props(
+            'outlined stack-label rows=3'
+        ).classes('w-full')
         activity = None
         if activities:
             activity = ui.select(
                 {item.id: item.title for item in activities},
                 label='Actividad vinculada (opcional)',
+                value=entry.activity_id if entry else None,
                 clearable=True,
                 with_input=True,
             ).props('outlined stack-label').classes('w-full')
-        day = ui.input('Fecha del avance', value=date.today().isoformat()).props(
+        day = ui.input('Fecha del avance', value=(entry.day if entry else date.today()).isoformat()).props(
             'outlined type=date stack-label'
         ).classes('w-full')
 
@@ -121,13 +126,19 @@ def _activity_editor(activity: Activity, submit: Callable[[str, str], None], sav
     dialog.open()
 
 
-def _timeline_entry(entry: TimelineEntry, highlighted: bool = False) -> None:
+def _timeline_entry(
+    entry: TimelineEntry, highlighted: bool = False, edit: Optional[Callable[[], None]] = None,
+) -> None:
     with ui.column().classes('flow-timeline-entry w-full gap-1') as card:
         if highlighted:
             card.classes('flow-search-target').props('id=resultado-encontrado')
         with ui.row().classes('items-center gap-2'):
             badge(entry.kind, TIMELINE_TONES[entry.kind])
             ui.label(f'{entry.day:%d/%m/%Y}').classes('flow-muted text-sm')
+            if edit is not None:
+                ui.button(icon='edit', on_click=edit).props(
+                    'flat round dense aria-label="Editar avance" title="Editar avance"'
+                )
         if entry.activity:
             ui.label(entry.activity).classes('font-semibold flow-wrap')
         ui.label(entry.text).classes('flow-wrap whitespace-pre-wrap')
@@ -146,6 +157,24 @@ def daily_tracking(
         entry.id == advance_id and entry.kind == 'Avance' for entry in entries
     )
     focused_activity = next((activity for activity in tracking.activities if activity.id == activity_id), None)
+    initial_activity_tab = 'completed' if focused_activity and focused_activity.completed else 'pending'
+
+    def activities_for(tab: str) -> list[Activity]:
+        if tab == 'completed':
+            return sorted(
+                (activity for activity in tracking.activities if activity.completed),
+                key=lambda item: (item.completed_on or date.min, item.id),
+                reverse=True,
+            )
+        return sorted(
+            (activity for activity in tracking.activities if not activity.completed),
+            key=lambda item: (not item.is_next, item.blockage is None),
+        )
+
+    activity_page = (
+        activities_for(initial_activity_tab).index(focused_activity) // ACTIVITIES_PER_PAGE + 1
+        if focused_activity else 1
+    )
 
     def progress_label() -> str:
         if tracking.progress is None:
@@ -165,10 +194,9 @@ def daily_tracking(
         work_focus.refresh()
         latest_update.refresh()
         progress.set_text(progress_label())
-        pending_activities.refresh()
-        completed.set_text(f'Completadas ({completed_count()})')
-        completed.set_visibility(completed_count() > 0)
-        completed_activities.refresh()
+        pending_tab.set_label(f'Pendientes ({tracking.pending_count})')
+        completed_tab.set_label(f'Completadas ({completed_count()})')
+        activity_list.refresh()
         advances.refresh()
         blockage_history.refresh()
         if next_cleared and any(not activity.completed and not activity.blockage for activity in tracking.activities):
@@ -258,6 +286,23 @@ def daily_tracking(
                 refresh,
             )
 
+    def edit_advance(entry: TimelineEntry) -> None:
+        current = repository.tracking(initiative_id).get(initiative_id, Tracking())
+        activities = tuple(
+            activity for activity in current.activities if not activity.completed or activity.id == entry.activity_id
+        )
+        if entry.activity_id is not None and all(activity.id != entry.activity_id for activity in activities):
+            refresh()
+            ui.notify('La actividad vinculada cambió. Vuelve a abrir el avance.', type='warning')
+            return
+        with dialogs:
+            _advance_dialog(
+                activities,
+                lambda day, text, activity_id: repository.update_advance(initiative_id, entry.id, day, text, activity_id),
+                refresh,
+                entry=entry,
+            )
+
     @ui.refreshable
     def work_focus() -> None:
         blocked = initiative.details.status == Status.BLOCKED
@@ -301,18 +346,31 @@ def daily_tracking(
         else:
             ui.label('Aún no has registrado avances.').classes('flow-muted text-sm')
 
-    @ui.refreshable
-    def pending_activities() -> None:
-        pending = [activity for activity in tracking.activities if not activity.completed]
-        if not pending:
-            ui.label('No hay actividades pendientes.').classes('flow-muted text-sm px-3 py-2')
-        for activity in sorted(pending, key=lambda item: (not item.is_next, item.blockage is None)):
-            activity_row(activity)
+    def show_activity_page(page: int) -> None:
+        nonlocal activity_page
+        activity_page = page
+        activity_list.refresh()
 
     @ui.refreshable
-    def completed_activities() -> None:
-        for activity in tracking.activities:
-            if activity.completed:
+    def activity_list() -> None:
+        nonlocal activity_page
+        activities = activities_for(activity_tabs.value)
+        page_count = max(1, (len(activities) + ACTIVITIES_PER_PAGE - 1) // ACTIVITIES_PER_PAGE)
+        activity_page = min(activity_page, page_count)
+        start = (activity_page - 1) * ACTIVITIES_PER_PAGE
+        end = min(start + ACTIVITIES_PER_PAGE, len(activities))
+        if page_count > 1:
+            with ui.row().classes('w-full items-center justify-between gap-2'):
+                ui.label(f'{start + 1}–{end} de {len(activities)}').classes('flow-muted text-sm')
+                ui.pagination(
+                    1, page_count, value=activity_page, direction_links=True,
+                    on_change=lambda event: show_activity_page(event.value),
+                ).props('dense max-pages=5 aria-label="Páginas de actividades"')
+        with ui.column().classes('flow-panel flow-divide w-full gap-0'):
+            if not activities:
+                state = 'completadas' if activity_tabs.value == 'completed' else 'pendientes'
+                ui.label(f'No hay actividades {state}.').classes('flow-muted text-sm px-3 py-2')
+            for activity in activities[start:end]:
                 activity_row(activity)
 
     @ui.refreshable
@@ -321,7 +379,9 @@ def daily_tracking(
         if not manual_entries:
             ui.label('Aún no has registrado avances.').classes('flow-muted text-sm')
         for entry in manual_entries:
-            _timeline_entry(entry, highlighted=focused_advance and entry.id == advance_id)
+            _timeline_entry(
+                entry, highlighted=focused_advance and entry.id == advance_id, edit=lambda entry=entry: edit_advance(entry),
+            )
 
     @ui.refreshable
     def blockage_history() -> None:
@@ -333,12 +393,15 @@ def daily_tracking(
                 _timeline_entry(entry)
 
     def add_activity() -> None:
+        nonlocal activity_page
         if _tracking_action(lambda: repository.add_activity(initiative_id, title.value, new_description.value)):
             title.set_value('')
             new_description.set_value('')
             new_description.set_visibility(False)
             description_toggle.props('aria-expanded=false')
             title.run_method('focus')
+            activity_tabs.set_value('pending')
+            activity_page = tracking.pending_count // ACTIVITIES_PER_PAGE + 1
             refresh()
 
     def toggle_description() -> None:
@@ -377,15 +440,15 @@ def daily_tracking(
                         ).classes('w-full')
                         description_toggle.props(f'aria-controls={new_description.html_id}')
                         new_description.set_visibility(False)
-                        with ui.column().classes('flow-panel flow-work-list flow-divide w-full flex-nowrap gap-0'):
-                            pending_activities()
-                        with ui.expansion(
-                            f'Completadas ({completed_count()})', icon='done_all',
-                            value=bool(focused_activity and focused_activity.completed),
-                        ).classes('flow-panel w-full') as completed:
-                            with ui.column().classes('flow-work-list flow-divide w-full flex-nowrap gap-0'):
-                                completed_activities()
-                        completed.set_visibility(completed_count() > 0)
+                        with ui.tabs(value=initial_activity_tab).props(
+                            'align=left dense inline-label active-color=primary indicator-color=primary '
+                            'aria-label="Estado de las actividades"'
+                        ).classes('flow-work-tabs w-full') as activity_tabs:
+                            pending_tab = ui.tab('pending', f'Pendientes ({tracking.pending_count})')
+                            completed_tab = ui.tab('completed', f'Completadas ({completed_count()})')
+                        with ui.element('div').classes('w-full'):
+                            activity_list()
+                        activity_tabs.on_value_change(lambda: show_activity_page(1))
                     with ui.column().classes('flow-work-context w-full min-w-0 gap-3'):
                         with ui.column().classes('flow-panel w-full gap-2 px-4 py-3'):
                             latest_update()

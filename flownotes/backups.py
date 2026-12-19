@@ -207,6 +207,8 @@ class BackupManager:
                 raise ValueError('La copia no contiene el registro de trabajo reciente.')
             if version >= 7 and 'note_categories' not in tables:
                 raise ValueError('La copia no contiene las categorías de notas.')
+            if version >= 9 and 'note_activities' not in tables:
+                raise ValueError('La copia no contiene los vínculos entre notas y actividades.')
             if version >= 5:
                 note_columns = {row[1] for row in connection.execute('PRAGMA table_info(notes)')}
                 if (
