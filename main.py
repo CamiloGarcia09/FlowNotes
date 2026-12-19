@@ -7,7 +7,8 @@ from flownotes.views import register_pages
 
 
 if __name__ == '__main__':
-    repository = InitiativeRepository(Path(__file__).resolve().parent / 'data' / 'flownotes.sqlite3')
+    root = Path(__file__).resolve().parent
+    repository = InitiativeRepository(root / 'data' / 'flownotes.sqlite3')
     repository.initialize()
     register_pages(repository)
     ui.run(
@@ -15,6 +16,7 @@ if __name__ == '__main__':
         port=8080,
         reload=False,
         title='FlowNotes',
+        favicon=root / 'images' / 'Logo_Banco.png',
         language='es',
         show=False,
     )

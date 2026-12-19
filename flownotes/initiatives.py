@@ -109,6 +109,7 @@ class TimelineEntry:
     activity: Optional[str]
     dependency: str
     id: Optional[int] = None
+    activity_id: Optional[int] = None
 
 
 @dataclass(frozen=True)

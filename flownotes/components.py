@@ -1,7 +1,12 @@
+from pathlib import Path
+
 from nicegui import ui
 
 from .initiatives import Priority
 
+
+LOGO_PATH = Path(__file__).resolve().parents[1] / 'images' / 'Icono_Banco.png'
+LOGO_URL = '/flownotes-sidebar-icon.png'
 
 PRIORITY_TONES = {
     Priority.LOW.value: 'blue',
@@ -28,6 +33,11 @@ def layout(section: str) -> ui.column:
 
     with ui.element('div').classes('flow-shell'):
         with ui.element('aside').props('id=flow-sidebar').classes('flow-sidebar'):
+            with ui.link(target='/iniciativas').classes('flow-sidebar-brand').props(
+                'aria-label="FlowNotes: inicio" title="FlowNotes"'
+            ):
+                ui.element('img').props(f'src="{LOGO_URL}" alt="" width=34 height=34').classes('flow-sidebar-logo')
+                ui.label('FlowNotes').classes('flow-sidebar-label')
             with ui.element('nav').props('aria-label="Navegación principal"').classes('flow-sidebar-nav'):
                 for name, target, glyph in (
                     ('Iniciativas', '/iniciativas', 'folder'),
